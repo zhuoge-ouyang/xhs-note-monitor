@@ -36,6 +36,8 @@ class AccountConfig:
     enabled: bool = True
     notes: str = ""
     avatar_color: str = ""
+    avatar_url: str = ""
+    avatar_local: str = ""
     auto_classify_hint: str = ""
 
     def to_dict(self) -> dict[str, Any]:
@@ -55,6 +57,8 @@ class AccountConfig:
             enabled=bool(data.get("enabled", True)),
             notes=str(data.get("notes") or "").strip(),
             avatar_color=color,
+            avatar_url=str(data.get("avatar_url") or "").strip(),
+            avatar_local=str(data.get("avatar_local") or "").strip(),
             auto_classify_hint=str(data.get("auto_classify_hint") or "").strip(),
         )
 

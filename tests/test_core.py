@@ -169,22 +169,30 @@ class TestCoreWorkflow(unittest.TestCase):
             root = Path(tmp)
             ui_dir = root / "ui"
             out_dir = root / "output"
+            av_dir = root / "avatars"
             ui_dir.mkdir()
             out_dir.mkdir()
+            av_dir.mkdir()
             (ui_dir / "index.html").write_text("<h1>OK</h1>", encoding="utf-8")
             (out_dir / "pic.txt").write_text("imgdata", encoding="utf-8")
+            (av_dir / "u1.jpg").write_bytes(b"fakejpg")
             (root / "secret.txt").write_text("secret", encoding="utf-8")
 
-            server = LocalAssetServer(ui_dir=ui_dir, output_dir=out_dir)
+            server = LocalAssetServer(ui_dir=ui_dir, output_dir=out_dir, avatars_dir=av_dir)
             base = server.start()
             try:
                 with urlopen(f"{base}/") as r:
                     self.assertEqual(r.status, 200)
                 with urlopen(f"{base}/media/pic.txt") as r:
                     self.assertEqual(r.read(), b"imgdata")
+                with urlopen(f"{base}/avatar/u1.jpg") as r:
+                    self.assertEqual(r.read(), b"fakejpg")
                 with self.assertRaises(HTTPError) as ctx:
                     urlopen(f"{base}/media/../secret.txt")
                 self.assertIn(ctx.exception.code, (403, 404))
+                with self.assertRaises(HTTPError) as ctx2:
+                    urlopen(f"{base}/avatar/../secret.txt")
+                self.assertIn(ctx2.exception.code, (403, 404))
             finally:
                 server.stop()
 

@@ -281,6 +281,30 @@ class DesktopAPI:
         self._append_log("warn", "已请求停止本轮抓取，将在当前步骤完成后安全退出。")
         return {"ok": True, "message": "已发送停止信号。"}
 
+    def sync_avatars(self, account_id: str = "ALL") -> dict[str, Any]:
+        """后台快速同步监控对象的真实小红书 UP 主头像。"""
+        with self._state_lock:
+            if self._is_crawling or self._is_logging_in:
+                return {"ok": False, "message": "浏览器正忙，请等当前任务完成后再同步头像。"}
+            self._is_crawling = True
+            self._progress = {"stage": "avatar", "current": 0, "total": 1, "detail": "正在拉取 UP 主真实头像…"}
+
+        target_ids = [account_id] if (account_id and account_id != "ALL") else None
+
+        def worker() -> None:
+            try:
+                res = self.crawler.sync_account_avatars(self.config, target_account_ids=target_ids)
+                if res.get("updated", 0) > 0:
+                    self.config_manager.save(self.config)
+            finally:
+                with self._state_lock:
+                    self._is_crawling = False
+                    self._progress = {"stage": "idle", "current": 0, "total": 0, "detail": "待命中"}
+                self._bump_version()
+
+        threading.Thread(target=worker, name="AvatarSyncWorker", daemon=True).start()
+        return {"ok": True, "message": "正在同步真实小红书头像，几秒内自动刷新…"}
+
     # ---------- 配置、多监控对象编辑与智能分类 ----------
 
     def _run_reclassify(self, account_id: str = "") -> int:

@@ -12,12 +12,13 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 from urllib.parse import quote
 
+import httpx
 from playwright.sync_api import BrowserContext, Page, Response, sync_playwright
 
 from .classifier import classify_note
 from .models import AccountConfig, AppConfig, CrawlRunResult, NoteRecord
-from .paths import BROWSER_PROFILE_DIR, ensure_runtime_dirs
-from .storage import NoteStorage
+from .paths import AVATARS_DIR, BROWSER_PROFILE_DIR, ensure_runtime_dirs
+from .storage import NoteStorage, _guess_extension, sanitize_filename
 
 LogCallback = Callable[[str, str], None]  # (level, message)
 ProgressCallback = Callable[[dict[str, Any]], None]
@@ -54,12 +55,15 @@ JS_EXTRACT_PROFILE_NOTES = """
     });
   };
   pushNote(rawNotes);
+  const domAvatarEl = document.querySelector('.avatar-wrapper img, .user-image, img[class*="avatar"]');
+  const avatar = basicInfo.imageb || basicInfo.images || basicInfo.image || (domAvatarEl && domAvatarEl.src) || '';
   return {
     loggedIn: typeof loggedIn === 'boolean' ? loggedIn : null,
     userInfo: {
       nickname: basicInfo.nickname || '',
       red_id: basicInfo.redId || basicInfo.red_id || '',
       desc: basicInfo.desc || '',
+      avatar: avatar,
     },
     notes: flatNotes,
   };
@@ -132,6 +136,39 @@ def _normalize_url(url: str) -> str:
     if u.startswith("http://"):
         return "https://" + u[len("http://"):]
     return u
+
+
+def download_account_avatar(
+    account_id: str,
+    avatar_url: str,
+    avatars_dir: Path = AVATARS_DIR,
+) -> str:
+    """下载并本地缓存 UP 主真实高清头像，返回文件名（供 /avatar/<filename> 安全访问）。"""
+    url = _normalize_url(avatar_url)
+    if not url or not url.startswith("https://"):
+        return ""
+    avatars_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = sanitize_filename(account_id or "account", max_len=48, fallback="account")
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Referer": "https://www.xiaohongshu.com/",
+    }
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True, headers=headers) as client:
+            resp = client.get(url)
+            resp.raise_for_status()
+            if not resp.content:
+                return ""
+            ext = _guess_extension(url, resp.headers.get("content-type", ""), ".jpg")
+            filename = f"{safe_id}{ext}"
+            target = avatars_dir / filename
+            target.write_bytes(resp.content)
+            return filename
+    except Exception:
+        return ""
 
 
 def parse_note_detail_payload(
@@ -607,6 +644,19 @@ class XiaohongshuCrawler:
                     account.auto_classify_hint = str(u_info["desc"]).strip()[:200]
                 if u_info.get("red_id") and not account.red_id:
                     account.red_id = str(u_info["red_id"]).strip()
+                avatar_raw = _normalize_url(str(u_info.get("avatar") or ""))
+                if avatar_raw:
+                    need_download = (
+                        avatar_raw != account.avatar_url
+                        or not account.avatar_local
+                        or not (AVATARS_DIR / account.avatar_local).is_file()
+                    )
+                    account.avatar_url = avatar_raw
+                    if need_download:
+                        saved_avatar = download_account_avatar(account.id, avatar_raw)
+                        if saved_avatar:
+                            account.avatar_local = saved_avatar
+                            self._log("info", f"已同步「{real_name}」真实头像到本地缓存。")
 
             # 合并 API 拦截结果与 SSR 首屏笔记（按 note_id 去重并保留原顺序）
             merged: list[dict[str, Any]] = []
@@ -915,3 +965,69 @@ class XiaohongshuCrawler:
                 f"（已存在跳过 {result.skipped_existing} 篇，超时段跳过 {result.skipped_older} 篇）。",
             )
         return result
+
+    def sync_account_avatars(
+        self,
+        config: AppConfig,
+        target_account_ids: Optional[list[str]] = None,
+    ) -> dict[str, Any]:
+        """快速拉取监控对象的真实小红书头像、昵称与简介（不翻笔记详情）。"""
+        if not self._browser_lock.acquire(blocking=False):
+            return {"ok": False, "updated": 0, "message": "浏览器正在执行任务，请稍候再同步头像。"}
+
+        targets = (
+            [a for a in config.accounts if a.id in set(target_account_ids)]
+            if target_account_ids
+            else list(config.accounts)
+        )
+        updated = 0
+        try:
+            with sync_playwright() as p:
+                context = self._launch_context(
+                    p,
+                    headless=config.headless_crawl,
+                    browser_executable=config.browser_executable,
+                )
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    for acc in targets:
+                        url = self._build_profile_url(acc)
+                        if not url:
+                            continue
+                        self._log("info", f"正在同步「{acc.name}」的真实小红书头像…")
+                        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                        page.wait_for_timeout(2200)
+                        if self._is_captcha_page(page):
+                            return {"ok": False, "updated": updated, "message": "触发安全验证，已暂停头像同步。"}
+                        ssr_data = page.evaluate(JS_EXTRACT_PROFILE_NOTES) or {}
+                        u_info = ssr_data.get("userInfo") if isinstance(ssr_data, dict) else {}
+                        if isinstance(u_info, dict):
+                            if u_info.get("nickname"):
+                                acc.name = str(u_info["nickname"]).strip()
+                            if u_info.get("red_id") and not acc.red_id:
+                                acc.red_id = str(u_info["red_id"]).strip()
+                            if u_info.get("desc") and not acc.auto_classify_hint:
+                                acc.auto_classify_hint = str(u_info["desc"]).strip()[:200]
+                            avatar_raw = _normalize_url(str(u_info.get("avatar") or ""))
+                            if avatar_raw:
+                                saved_name = download_account_avatar(acc.id, avatar_raw)
+                                if saved_name:
+                                    acc.avatar_url = avatar_raw
+                                    acc.avatar_local = saved_name
+                                    updated += 1
+                                    self._log("success", f"已更新「{acc.name}」真实高清头像。")
+                finally:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+            return {
+                "ok": True,
+                "updated": updated,
+                "message": f"已同步 {updated} 个监控对象的真实头像。" if updated else "未拉取到新头像，请确认已登录小红书。",
+            }
+        except Exception as exc:
+            self._log("error", f"同步头像异常：{exc}")
+            return {"ok": False, "updated": updated, "message": f"同步头像失败：{exc}"}
+        finally:
+            self._browser_lock.release()

@@ -9,15 +9,21 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
-from .paths import OUTPUT_DIR, UI_DIR
+from .paths import AVATARS_DIR, OUTPUT_DIR, UI_DIR
 
 
 class LocalAssetServer:
-    """为桌面端 WebView 提供前端静态页与本地归档原图/视频的安全访问。"""
+    """为桌面端 WebView 提供前端静态页、本地归档原图与缓存头像的安全访问。"""
 
-    def __init__(self, ui_dir: Path = UI_DIR, output_dir: Path = OUTPUT_DIR) -> None:
+    def __init__(
+        self,
+        ui_dir: Path = UI_DIR,
+        output_dir: Path = OUTPUT_DIR,
+        avatars_dir: Path = AVATARS_DIR,
+    ) -> None:
         self.ui_dir = ui_dir.resolve()
         self.output_dir = output_dir.resolve()
+        self.avatars_dir = avatars_dir.resolve()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.port: int = 0
@@ -29,6 +35,7 @@ class LocalAssetServer:
     def start(self) -> str:
         ui_root = self.ui_dir
         out_root = self.output_dir
+        avatar_root = self.avatars_dir
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: object) -> None:
@@ -73,6 +80,9 @@ class LocalAssetServer:
                 path = parsed.path or "/"
                 if path.startswith("/media/"):
                     self._serve_file(out_root, path[len("/media/"):])
+                    return
+                if path.startswith("/avatar/"):
+                    self._serve_file(avatar_root, path[len("/avatar/"):])
                     return
                 if path == "/":
                     self._serve_file(ui_root, "index.html")

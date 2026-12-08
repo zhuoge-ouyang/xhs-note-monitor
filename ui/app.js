@@ -9,6 +9,7 @@ const state = {
   live: null,
   autostart: false,
   lastDataVersion: 0,
+  autoAvatarTriggered: false,
   dailyTimesDraft: ["09:00", "21:00"],
   scheduleModeDraft: "interval",
   gallery: {
@@ -52,6 +53,26 @@ function escapeHtml(str) {
 function mediaUrl(relPath) {
   if (!relPath) return "";
   return "/media/" + relPath.split("/").map(encodeURIComponent).join("/");
+}
+
+function getAccountAvatarSrc(acc) {
+  if (!acc) return "";
+  if (acc.avatar_local) {
+    return `/avatar/${encodeURIComponent(acc.avatar_local)}?v=${state.lastDataVersion || 1}`;
+  }
+  if (acc.avatar_url) {
+    return acc.avatar_url;
+  }
+  return "";
+}
+
+function renderAccountAvatarHtml(acc, fallbackText = "号") {
+  const src = getAccountAvatarSrc(acc);
+  const initial = escapeHtml((acc?.name || fallbackText).trim().charAt(0) || fallbackText);
+  if (src) {
+    return `<img class="avatar-img" src="${escapeHtml(src)}" alt="${escapeHtml(acc?.name || "")}" referrerpolicy="no-referrer" onerror="this.remove();" />`;
+  }
+  return initial;
 }
 
 function formatCountdown(sec) {
@@ -180,10 +201,10 @@ function renderSidebarAccountSwitcher() {
 
   (cfg.accounts || []).forEach((acc) => {
     const cnt = accCounts[acc.id] || 0;
-    const initial = (acc.name || "号").trim().charAt(0);
+    const hasAvatar = Boolean(getAccountAvatarSrc(acc));
     itemsHtml.push(`
       <button class="switcher-item ${state.activeAccountId === acc.id ? "active" : ""}" data-switch-acc="${escapeHtml(acc.id)}" title="${escapeHtml(acc.name)}">
-        <span class="sw-avatar" style="background:${escapeHtml(acc.avatar_color || "#1d1d1f")}">${escapeHtml(initial)}</span>
+        <span class="sw-avatar" style="background:${hasAvatar ? "#f2f3f7" : escapeHtml(acc.avatar_color || "#1d1d1f")}">${renderAccountAvatarHtml(acc)}</span>
         <span class="sw-name">${escapeHtml(acc.name)}</span>
         <span class="sw-state-dot ${acc.enabled ? "" : "off"}" title="${acc.enabled ? "监控中" : "已暂停"}"></span>
         <span class="sw-count">${cnt}</span>
@@ -235,8 +256,10 @@ function renderOverview() {
   const enabledCount = (cfg.accounts || []).filter((a) => a.enabled).length;
 
   if (activeAcc) {
-    $("heroAvatar").textContent = (activeAcc.name || "红").trim().charAt(0);
-    $("heroAvatar").style.background = activeAcc.avatar_color || "#1d1d1f";
+    const hasAvatar = Boolean(getAccountAvatarSrc(activeAcc));
+    $("heroAvatar").innerHTML = renderAccountAvatarHtml(activeAcc, "红");
+    $("heroAvatar").style.background = hasAvatar ? "#f2f3f7" : (activeAcc.avatar_color || "#1d1d1f");
+    $("heroAvatar").title = "点击同步该 UP 主最新小红书头像";
     $("heroScopeBadge").textContent = activeAcc.enabled ? "正在监控" : "已暂停监控";
     $("heroScopeBadge").className = activeAcc.enabled ? "chip chip-green" : "chip chip-amber";
     $("heroRedId").textContent = activeAcc.red_id
@@ -247,8 +270,15 @@ function renderOverview() {
     $("btnHeroOpenProfile").style.display = activeAcc.profile_url ? "inline-flex" : "none";
     $("btnHeroCrawlSingle").style.display = "inline-flex";
   } else {
-    $("heroAvatar").textContent = "全";
-    $("heroAvatar").style.background = "linear-gradient(135deg, #007aff, #5856d6)";
+    const singleAcc = (cfg.accounts || []).length === 1 ? cfg.accounts[0] : null;
+    if (singleAcc && getAccountAvatarSrc(singleAcc)) {
+      $("heroAvatar").innerHTML = renderAccountAvatarHtml(singleAcc, "全");
+      $("heroAvatar").style.background = "#f2f3f7";
+    } else {
+      $("heroAvatar").textContent = "全";
+      $("heroAvatar").style.background = "linear-gradient(135deg, #007aff, #5856d6)";
+    }
+    $("heroAvatar").title = "点击同步所有监控对象真实头像";
     $("heroScopeBadge").textContent = `全部对象汇总 · ${enabledCount}/${(cfg.accounts || []).length} 启用`;
     $("heroScopeBadge").className = "chip chip-blue";
     $("heroRedId").textContent = cfg.auto_smart_classify ? "已开启内容自适应智能分类" : "仅按自定义规则分类";
@@ -544,8 +574,8 @@ function renderTargetsView() {
       (a, idx) => `
     <div class="account-row">
       <div class="hero-account-left" style="gap:12px;">
-        <div class="sw-avatar" style="width:40px;height:40px;border-radius:12px;font-size:16px;background:${escapeHtml(a.avatar_color || "#1d1d1f")}">
-          ${escapeHtml((a.name || "号").trim().charAt(0))}
+        <div class="sw-avatar" style="width:42px;height:42px;border-radius:13px;font-size:16px;background:${getAccountAvatarSrc(a) ? "#f2f3f7" : escapeHtml(a.avatar_color || "#1d1d1f")}">
+          ${renderAccountAvatarHtml(a)}
         </div>
         <div class="account-row-main">
           <div class="account-row-title">
@@ -933,6 +963,17 @@ async function loadBootstrap() {
   state.autostart = Boolean(data.autostart);
   state.lastDataVersion = data.live ? data.live.data_version : 0;
   renderAll();
+
+  // 若本地已有登录态但存在尚未同步真实头像的监控对象，启动时自动补拉一次
+  if (
+    !state.autoAvatarTriggered &&
+    state.live?.login_status?.logged_in &&
+    !state.live?.is_crawling &&
+    (state.config?.accounts || []).some((a) => a.enabled && !a.avatar_local)
+  ) {
+    state.autoAvatarTriggered = true;
+    pyApi("sync_avatars", "ALL");
+  }
 }
 
 async function pollLive() {
@@ -1008,6 +1049,14 @@ function bindEvents() {
   $("btnHeroOpenProfile").addEventListener("click", () => {
     const acc = getActiveAccountObj() || state.config?.accounts?.[0];
     if (acc && acc.profile_url) pyApi("open_external_url", acc.profile_url);
+  });
+  $("heroAvatar").addEventListener("click", async () => {
+    const res = await pyApi("sync_avatars", state.activeAccountId);
+    if (res) showToast(res.message, res.ok ? "info" : "warn");
+  });
+  $("btnSyncAllAvatars").addEventListener("click", async () => {
+    const res = await pyApi("sync_avatars", "ALL");
+    if (res) showToast(res.message, res.ok ? "info" : "warn");
   });
   $("btnHeroGoGallery").addEventListener("click", () => switchView("gallery"));
   $("btnOverviewSeeAll").addEventListener("click", () => switchView("gallery"));

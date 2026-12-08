@@ -174,10 +174,10 @@
       <div class="view-scroll">
         <!-- ================= 视图 1：总览面板 ================= -->
         <section class="view-pane active" id="view-overview">
-          <!-- 当前视角监控对象横幅卡（支持点击芯片快速切换） -->
+          <!-- 当前视角监控对象横幅卡（支持点击头像快速同步真实头像） -->
           <div class="glass-card hero-account-card stagger-item">
             <div class="hero-account-left">
-              <div class="account-avatar" id="heroAvatar">全</div>
+              <div class="account-avatar" id="heroAvatar" title="点击同步最新小红书真实头像">全</div>
               <div class="hero-account-info">
                 <div class="hero-badge-row">
                   <span class="chip chip-blue" id="heroScopeBadge">全部对象汇总</span>
@@ -325,7 +325,10 @@
                 <h3 class="section-title">监控对象管理</h3>
                 <p class="section-sub">支持添加多个小红书账号、随时编辑或切换查看视角，也可对单个对象立即抓取</p>
               </div>
-              <button class="btn btn-primary btn-sm" id="btnOpenAddAccount">+ 添加监控对象</button>
+              <div class="head-btn-row">
+                <button class="btn btn-glass btn-sm" id="btnSyncAllAvatars">同步真实头像</button>
+                <button class="btn btn-primary btn-sm" id="btnOpenAddAccount">+ 添加监控对象</button>
+              </div>
             </div>
             <div id="accountsList" class="accounts-list"></div>
           </div>

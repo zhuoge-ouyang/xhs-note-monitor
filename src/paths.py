@@ -24,6 +24,7 @@ BUNDLE_DIR = get_bundle_dir()
 APP_DIR = get_app_dir()
 UI_DIR = BUNDLE_DIR / "ui"
 DATA_DIR = APP_DIR / "data"
+AVATARS_DIR = DATA_DIR / "avatars"
 BROWSER_PROFILE_DIR = DATA_DIR / "browser_profile"
 OUTPUT_DIR = APP_DIR / "output"
 CONFIG_FILE = APP_DIR / "config.json"
@@ -35,5 +36,6 @@ EXCEL_FILE = OUTPUT_DIR / "笔记总台账.xlsx"
 def ensure_runtime_dirs() -> None:
     """确保所有运行期数据目录存在。"""
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    AVATARS_DIR.mkdir(parents=True, exist_ok=True)
     BROWSER_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
