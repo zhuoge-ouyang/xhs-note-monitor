@@ -1,0 +1,650 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>小红书动态监控</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- 柔和环境光背景层 -->
+  <div class="ambient-bg" aria-hidden="true">
+    <div class="ambient-orb orb-1"></div>
+    <div class="ambient-orb orb-2"></div>
+    <div class="ambient-orb orb-3"></div>
+  </div>
+
+  <!-- 灵动胶囊通知（Dynamic Toast） -->
+  <div id="dynamicToast" class="dynamic-toast" role="status" aria-live="polite">
+    <span class="toast-dot"></span>
+    <span class="toast-text" id="toastText">已就绪</span>
+  </div>
+
+  <div class="app-shell">
+    <!-- 左侧 macOS 磨砂侧边栏 -->
+    <aside class="sidebar">
+      <div class="brand-block">
+        <div class="app-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="5"></rect>
+            <circle cx="12" cy="12" r="3.6"></circle>
+            <circle cx="17.2" cy="6.8" r="1" fill="currentColor" stroke="none"></circle>
+          </svg>
+        </div>
+        <div class="brand-meta">
+          <div class="brand-title">小红书监控</div>
+          <div class="brand-sub">多对象 24h 动态归档</div>
+        </div>
+      </div>
+
+      <nav class="nav-list" id="sidebarNav">
+        <div class="nav-indicator" id="navIndicator"></div>
+        <button class="nav-item active" data-view="overview">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7.5" height="7.5" rx="2.2"></rect>
+            <rect x="13.5" y="3" width="7.5" height="7.5" rx="2.2"></rect>
+            <rect x="3" y="13.5" width="7.5" height="7.5" rx="2.2"></rect>
+            <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2.2"></rect>
+          </svg>
+          <span>总览面板</span>
+        </button>
+        <button class="nav-item" data-view="gallery">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+            <circle cx="8.5" cy="9.5" r="1.5"></circle>
+            <path d="M21 15.5l-4.8-4.5a1.5 1.5 0 0 0-2.1 0L7 18"></path>
+          </svg>
+          <span>笔记与图库</span>
+          <span class="nav-badge" id="navNotesCount">0</span>
+        </button>
+        <button class="nav-item" data-view="targets">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+            <circle cx="9" cy="7" r="4"></circle>
+            <path d="M20 8v6M17 11h6"></path>
+          </svg>
+          <span>监控对象与分类</span>
+        </button>
+        <button class="nav-item" data-view="settings">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+          </svg>
+          <span>定时与设置</span>
+        </button>
+      </nav>
+
+      <!-- 多监控对象自由切换区（macOS 空间分组风） -->
+      <div class="sidebar-switcher">
+        <div class="switcher-header">
+          <span>监控对象切换</span>
+          <button class="switcher-add-btn" id="btnSidebarAddAccount" title="添加新的监控对象">+</button>
+        </div>
+        <div class="switcher-list" id="sidebarAccountList"></div>
+      </div>
+
+      <!-- 侧边栏底部快捷区：登录态胶囊 + 快捷打开 -->
+      <div class="sidebar-footer">
+        <div class="login-pill-card" id="sidebarLoginCard">
+          <div class="login-pill-head">
+            <span class="pulse-dot" id="loginPulseDot"></span>
+            <span class="login-pill-title" id="sidebarLoginTitle">检查登录态…</span>
+          </div>
+          <div class="login-pill-sub" id="sidebarLoginSub">独立浏览器会话隔离</div>
+          <button class="btn btn-soft btn-xs w-full" id="btnSidebarLogin">登录小红书</button>
+        </div>
+
+        <div class="quick-links">
+          <button class="quick-link-btn" id="btnOpenFolder" title="打开本地归档文件夹">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span>归档目录</span>
+          </button>
+          <button class="quick-link-btn" id="btnOpenExcel" title="打开笔记总台账 Excel">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+              <polyline points="14 2 14 8 20 8"></polyline>
+              <line x1="8" y1="13" x2="16" y2="13"></line>
+              <line x1="8" y1="17" x2="16" y2="17"></line>
+            </svg>
+            <span>总台账</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 右侧主内容区域 -->
+    <main class="main-stage">
+      <!-- 顶部悬浮状态栏 -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <div class="topbar-title-line">
+            <h1 class="page-heading" id="pageHeading">总览面板</h1>
+            <span class="scope-pill" id="activeScopePill">全部监控对象</span>
+          </div>
+          <span class="page-caption" id="pageCaption">实时追踪目标账号近 24 小时新笔记与原图</span>
+        </div>
+
+        <div class="topbar-right">
+          <div class="status-capsule" id="statusCapsule">
+            <span class="capsule-dot" id="capsuleDot"></span>
+            <span class="capsule-label" id="capsuleLabel">定时待命</span>
+            <span class="capsule-timer" id="capsuleTimer">--:--</span>
+          </div>
+
+          <div class="crawl-action-group">
+            <select id="quickWindowSelect" class="glass-select" title="本次抓取时间窗口">
+              <option value="24" selected>近 24 小时</option>
+              <option value="72">近 3 天</option>
+              <option value="168">近 7 天</option>
+              <option value="720">近 30 天</option>
+            </select>
+            <button class="btn btn-primary" id="btnCrawlNow">
+              <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polyline points="23 4 23 10 17 10"></polyline>
+                <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path>
+              </svg>
+              <span id="btnCrawlLabel">立即抓取</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- 实时抓取进度丝带 -->
+      <div class="progress-ribbon" id="progressRibbon">
+        <div class="progress-ribbon-inner">
+          <div class="progress-head">
+            <div class="progress-title-wrap">
+              <span class="spinner-ring"></span>
+              <span id="progressDetail">正在启动巡检…</span>
+            </div>
+            <div class="progress-actions">
+              <span class="progress-count" id="progressCount">0 / 0</span>
+              <button class="btn btn-danger-soft btn-xs" id="btnCancelCrawl">停止</button>
+            </div>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="progressFill"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 滚动视图容器 -->
+      <div class="view-scroll">
+        <!-- ================= 视图 1：总览面板 ================= -->
+        <section class="view-pane active" id="view-overview">
+          <!-- 当前视角监控对象横幅卡（支持点击芯片快速切换） -->
+          <div class="glass-card hero-account-card stagger-item">
+            <div class="hero-account-left">
+              <div class="account-avatar" id="heroAvatar">全</div>
+              <div class="hero-account-info">
+                <div class="hero-badge-row">
+                  <span class="chip chip-blue" id="heroScopeBadge">全部对象汇总</span>
+                  <span class="hero-red-id" id="heroRedId"></span>
+                </div>
+                <h2 class="hero-name" id="heroAccountName">全部监控对象</h2>
+                <p class="hero-desc" id="heroAccountDesc">在左侧自由切换不同监控对象，可单独查看数据与图库</p>
+              </div>
+            </div>
+            <div class="hero-account-actions">
+              <button class="btn btn-glass" id="btnHeroOpenProfile">打开主页</button>
+              <button class="btn btn-soft" id="btnHeroCrawlSingle" style="display:none;">只抓此对象</button>
+              <button class="btn btn-glass" id="btnHeroGoGallery">查看图库</button>
+            </div>
+          </div>
+
+          <!-- 4 格核心数据指标 -->
+          <div class="metrics-grid">
+            <div class="glass-card metric-card stagger-item">
+              <div class="metric-top">
+                <span class="metric-label">近 24 小时新增</span>
+                <span class="metric-icon icon-blue">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15.5 14"></polyline></svg>
+                </span>
+              </div>
+              <div class="metric-value" id="statNotes24h">0</div>
+              <div class="metric-foot" id="statNotesToday">今日发布 0 篇</div>
+            </div>
+
+            <div class="glass-card metric-card stagger-item">
+              <div class="metric-top">
+                <span class="metric-label">累计归档笔记</span>
+                <span class="metric-icon icon-purple">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+                </span>
+              </div>
+              <div class="metric-value" id="statTotalNotes">0</div>
+              <div class="metric-foot">按日期与智能类别归档</div>
+            </div>
+
+            <div class="glass-card metric-card stagger-item">
+              <div class="metric-top">
+                <span class="metric-label">已保存高清图片</span>
+                <span class="metric-icon icon-orange">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="3" width="18" height="18" rx="3"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><path d="M21 15l-5-5L5 21"></path></svg>
+                </span>
+              </div>
+              <div class="metric-value" id="statTotalImages">0</div>
+              <div class="metric-foot" id="statTotalVideos">含 0 个视频原件</div>
+            </div>
+
+            <div class="glass-card metric-card stagger-item">
+              <div class="metric-top">
+                <span class="metric-label">自动定时巡检</span>
+                <span class="metric-icon icon-green">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><path d="M12 2v4M12 18v4M4.93 4.93l2.83 2.83M16.24 16.24l2.83 2.83M2 12h4M18 12h4M4.93 19.07l2.83-2.83M16.24 7.76l2.83-2.83"></path></svg>
+                </span>
+              </div>
+              <div class="metric-value metric-value-sm" id="statScheduleInterval">每 3 小时</div>
+              <div class="metric-foot" id="statNextRun">下次巡检计算中…</div>
+            </div>
+          </div>
+
+          <!-- 智能分类占比分布条 -->
+          <div class="glass-card section-card stagger-item">
+            <div class="section-head">
+              <div>
+                <h3 class="section-title">智能分类分布</h3>
+                <p class="section-sub">自动根据抓取对象内容归类，点击任意类别直接筛看对应笔记</p>
+              </div>
+              <button class="btn btn-text" id="btnOverviewSeeAll">查看全部 →</button>
+            </div>
+            <div class="category-bar" id="overviewCatBar"></div>
+            <div class="category-legend" id="overviewCatLegend"></div>
+          </div>
+
+          <!-- 最近捕获笔记 + 实时日志台 -->
+          <div class="overview-lower-grid">
+            <div class="glass-card section-card stagger-item">
+              <div class="section-head">
+                <div>
+                  <h3 class="section-title">最新归档动态</h3>
+                  <p class="section-sub">按发布时间倒序展示当前视角最新笔记</p>
+                </div>
+              </div>
+              <div id="overviewRecentList" class="recent-notes-grid"></div>
+            </div>
+
+            <div class="glass-card section-card log-card stagger-item">
+              <div class="section-head">
+                <div>
+                  <h3 class="section-title">运行日志</h3>
+                  <p class="section-sub">实时记录登录核验、抓取与智能分类明细</p>
+                </div>
+                <button class="btn btn-text" id="btnClearLogs">清空</button>
+              </div>
+              <div class="log-stream" id="logStream"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================= 视图 2：笔记与图库 ================= -->
+        <section class="view-pane" id="view-gallery">
+          <div class="glass-card filter-toolbar">
+            <div class="filter-row-top">
+              <div class="segmented-control" id="timeSegmented">
+                <div class="segmented-thumb" id="timeThumb"></div>
+                <button class="seg-btn active" data-hours="0">全部时间</button>
+                <button class="seg-btn" data-hours="24">近 24 小时</button>
+                <button class="seg-btn" data-hours="168">近 7 天</button>
+              </div>
+
+              <div class="filter-tools-right">
+                <select id="dateFilterSelect" class="glass-select" title="按具体日期筛选">
+                  <option value="全部">全部日期</option>
+                </select>
+
+                <div class="view-mode-switch" id="galleryModeSwitch">
+                  <button class="mode-btn active" data-mode="grid" title="画廊卡片视图">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3" width="7" height="7" rx="1.5"></rect><rect x="14" y="3" width="7" height="7" rx="1.5"></rect><rect x="3" y="14" width="7" height="7" rx="1.5"></rect><rect x="14" y="14" width="7" height="7" rx="1.5"></rect></svg>
+                  </button>
+                  <button class="mode-btn" data-mode="timeline" title="按时间轴分组视图">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><circle cx="4" cy="6" r="1.2" fill="currentColor"></circle><circle cx="4" cy="12" r="1.2" fill="currentColor"></circle><circle cx="4" cy="18" r="1.2" fill="currentColor"></circle></svg>
+                  </button>
+                </div>
+
+                <div class="spotlight-input">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.65" y2="16.65"></line></svg>
+                  <input type="text" id="gallerySearch" placeholder="搜索标题、正文、话题…" />
+                </div>
+              </div>
+            </div>
+
+            <div class="category-pills" id="galleryCategoryPills"></div>
+          </div>
+
+          <div id="galleryContainer" class="gallery-container"></div>
+        </section>
+
+        <!-- ================= 视图 3：监控对象与智能分类 ================= -->
+        <section class="view-pane" id="view-targets">
+          <div class="glass-card section-card">
+            <div class="section-head">
+              <div>
+                <h3 class="section-title">监控对象管理</h3>
+                <p class="section-sub">支持添加多个小红书账号、随时编辑或切换查看视角，也可对单个对象立即抓取</p>
+              </div>
+              <button class="btn btn-primary btn-sm" id="btnOpenAddAccount">+ 添加监控对象</button>
+            </div>
+            <div id="accountsList" class="accounts-list"></div>
+          </div>
+
+          <div class="glass-card section-card">
+            <div class="section-head">
+              <div>
+                <h3 class="section-title">自动智能分类</h3>
+                <p class="section-sub">优先匹配下方自定义规则；未命中时按抓取对象内容自动语义识别与话题归纳，跨赛道通用</p>
+              </div>
+              <div class="head-btn-row">
+                <button class="btn btn-soft btn-sm" id="btnSmartReclassify">按内容一键智能重分</button>
+                <button class="btn btn-glass btn-sm" id="btnAddCategory">+ 新增规则</button>
+                <button class="btn btn-primary btn-sm" id="btnSaveCategories">保存分类设置</button>
+              </div>
+            </div>
+
+            <div class="smart-classify-banner">
+              <div class="setting-info">
+                <div class="setting-name">开启内容自适应智能分类（跨领域推荐）</div>
+                <div class="setting-desc">新增任意行业博主（AI/美食/穿搭/数码/探店/知识等）无需手配关键词，自动按正文、简介和话题精准归类</div>
+              </div>
+              <label class="apple-switch">
+                <input type="checkbox" id="optAutoSmartClassify" checked />
+                <span class="switch-slider"></span>
+              </label>
+            </div>
+
+            <div id="categoriesEditor" class="categories-editor"></div>
+          </div>
+        </section>
+
+        <!-- ================= 视图 4：定时、登录与飞书预留 ================= -->
+        <section class="view-pane" id="view-settings">
+          <div class="settings-grid">
+            <!-- 登录会话卡片 -->
+            <div class="glass-card section-card">
+              <div class="section-head">
+                <div>
+                  <h3 class="section-title">小红书账号登录态</h3>
+                  <p class="section-sub">独立浏览器档案本地保存，与日常上网完全隔离</p>
+                </div>
+                <span class="chip" id="settingsLoginChip">检测中</span>
+              </div>
+              <p class="settings-hint" id="settingsLoginMessage">尚未验证登录状态。</p>
+              <div class="settings-btn-row">
+                <button class="btn btn-primary" id="btnSettingsLogin">打开小红书扫码登录</button>
+                <button class="btn btn-glass" id="btnCheckLogin">实时核验登录态</button>
+              </div>
+            </div>
+
+            <!-- 定时巡检与采集策略（支持固定间隔 + 每天指定时刻双模式） -->
+            <div class="glass-card section-card">
+              <div class="section-head">
+                <div>
+                  <h3 class="section-title">定时巡检时间与抓取策略</h3>
+                  <p class="section-sub">支持「每隔几小时循环」或「每天固定钟点」两种巡检模式</p>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">开启定时自动巡检</div>
+                  <div class="setting-desc">软件开启时按设定时间自动检查全部已启用监控对象</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" id="optScheduleEnabled" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">巡检定时模式</div>
+                  <div class="setting-desc">按固定时间间隔循环，或每天指定几个时间点准时抓</div>
+                </div>
+                <div class="segmented-control" id="scheduleModeSegmented">
+                  <div class="segmented-thumb" id="scheduleModeThumb"></div>
+                  <button class="seg-btn active" type="button" data-sched-mode="interval">按间隔循环</button>
+                  <button class="seg-btn" type="button" data-sched-mode="daily_times">每天固定钟点</button>
+                </div>
+              </div>
+
+              <!-- 模式 A：按间隔循环 -->
+              <div class="schedule-subpanel" id="panelIntervalMode">
+                <div class="setting-row compact-top">
+                  <div class="setting-info">
+                    <div class="setting-name">循环间隔时长</div>
+                    <div class="setting-desc">常用快捷选择，也可直接输入自定义分钟数（最低 15 分钟）</div>
+                  </div>
+                  <div class="inline-ctrl">
+                    <select id="optIntervalPreset" class="glass-select">
+                      <option value="60">每 1 小时</option>
+                      <option value="120">每 2 小时</option>
+                      <option value="180">每 3 小时（推荐）</option>
+                      <option value="360">每 6 小时</option>
+                      <option value="720">每 12 小时</option>
+                      <option value="1440">每 24 小时</option>
+                      <option value="custom">自定义分钟</option>
+                    </select>
+                    <input type="number" id="optIntervalMinutes" class="apple-input mini-num" min="15" max="1440" value="180" />
+                    <span class="unit-label">分钟</span>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 模式 B：每天固定钟点 -->
+              <div class="schedule-subpanel hidden" id="panelDailyTimesMode">
+                <div class="daily-times-box">
+                  <div class="daily-times-head">
+                    <div>
+                      <div class="setting-name">每日固定巡检时刻</div>
+                      <div class="setting-desc">可设置 1 个或多个时间点，到点自动检查过去窗口内新笔记</div>
+                    </div>
+                    <div class="inline-ctrl">
+                      <input type="time" id="inputNewDailyTime" class="apple-input time-picker" value="22:00" />
+                      <button type="button" class="btn btn-soft btn-sm" id="btnAddDailyTime">+ 添加时刻</button>
+                    </div>
+                  </div>
+                  <div class="time-chips-wrap" id="dailyTimeChips"></div>
+                  <div class="time-presets">
+                    <span class="preset-label">快捷预设：</span>
+                    <button type="button" class="preset-chip" data-preset="09:00,21:00">早晚各一次 (09:00 / 21:00)</button>
+                    <button type="button" class="preset-chip" data-preset="22:30">每晚一次 (22:30)</button>
+                    <button type="button" class="preset-chip" data-preset="09:00,15:00,21:00">早中晚三次</button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">默认抓取时段</div>
+                  <div class="setting-desc">每次巡检只收该时间窗口内发布的新笔记</div>
+                </div>
+                <select id="optWindowHours" class="glass-select">
+                  <option value="24">近 24 小时（推荐）</option>
+                  <option value="48">近 48 小时</option>
+                  <option value="72">近 3 天</option>
+                  <option value="168">近 7 天</option>
+                </select>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">静默后台抓取</div>
+                  <div class="setting-desc">定时抓取时不弹出浏览器窗口打扰工作</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" id="optHeadlessCrawl" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">顺带保存视频原件</div>
+                  <div class="setting-desc">遇到视频笔记时同时保存封面图与 MP4 视频</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" id="optDownloadVideos" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">Windows 开机自启动</div>
+                  <div class="setting-desc">开机自动运行，保证每天定时不断档</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" id="optAutostart" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="settings-footer-actions">
+                <button class="btn btn-primary" id="btnSaveGeneralSettings">保存策略设置</button>
+              </div>
+            </div>
+
+            <!-- 飞书提醒预留扩展卡 -->
+            <div class="glass-card section-card feishu-card">
+              <div class="section-head">
+                <div>
+                  <h3 class="section-title">飞书提醒扩展（接口已预留）</h3>
+                  <p class="section-sub">当前按需暂不启用外发，数据结构与事件钩子已就绪</p>
+                </div>
+                <span class="chip chip-amber">预留未启用</span>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-info">
+                  <div class="setting-name">启用飞书通知（预留开关）</div>
+                  <div class="setting-desc">后续开启正式推送时直接联动此处配置</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" id="optFeishuEnabled" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="form-field">
+                <label>飞书自定义机器人 Webhook 地址（预留）</label>
+                <input type="text" id="optFeishuWebhook" class="apple-input" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
+              </div>
+
+              <div class="form-field">
+                <label>签名校验密钥（可选，预留）</label>
+                <input type="password" id="optFeishuSecret" class="apple-input" placeholder="留空表示不启用签名校验" />
+              </div>
+
+              <div class="setting-row compact">
+                <div class="setting-info"><div class="setting-name">发现新笔记时触发摘要卡片</div></div>
+                <label class="apple-switch">
+                  <input type="checkbox" id="optFeishuNewNotes" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+              <div class="setting-row compact">
+                <div class="setting-info"><div class="setting-name">小红书登录态过期时触发告警</div></div>
+                <label class="apple-switch">
+                  <input type="checkbox" id="optFeishuLoginExpired" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="settings-btn-row">
+                <button class="btn btn-glass" id="btnPreviewFeishu">预览飞书卡片报文</button>
+                <button class="btn btn-primary" id="btnSaveFeishu">保存预留配置</button>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <!-- ================= Apple 磨砂笔记详情与高清图片灯箱 ================= -->
+  <div class="modal-backdrop" id="noteModalBackdrop" aria-hidden="true">
+    <div class="modal-sheet note-detail-sheet" role="dialog" aria-modal="true">
+      <button class="modal-close-btn" id="btnCloseNoteModal" title="关闭 (ESC)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+      </button>
+
+      <div class="detail-media-pane">
+        <div class="detail-stage">
+          <img id="detailMainImg" src="" alt="笔记原图" />
+          <button class="stage-nav prev" id="btnPrevImg" title="上一张">‹</button>
+          <button class="stage-nav next" id="btnNextImg" title="下一张">›</button>
+          <div class="stage-counter" id="detailImgCounter">1 / 1</div>
+        </div>
+        <div class="detail-thumbs" id="detailThumbs"></div>
+      </div>
+
+      <div class="detail-info-pane">
+        <div class="detail-badges" id="detailBadges"></div>
+        <h2 class="detail-title" id="detailTitle">笔记标题</h2>
+        <div class="detail-meta-row" id="detailMetaRow"></div>
+        <div class="detail-desc" id="detailDesc"></div>
+        <div class="detail-tags" id="detailTags"></div>
+        <div class="detail-stats-bar" id="detailStatsBar"></div>
+        <div class="detail-actions">
+          <button class="btn btn-primary" id="btnDetailOpenFolder">打开本地图片目录</button>
+          <button class="btn btn-glass" id="btnDetailOpenUrl">浏览器查看原文</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 新增 / 编辑监控对象弹窗 ================= -->
+  <div class="modal-backdrop" id="accountModalBackdrop" aria-hidden="true">
+    <div class="modal-sheet compact-sheet" role="dialog" aria-modal="true">
+      <div class="sheet-head">
+        <h3 id="accountModalTitle">添加监控对象</h3>
+        <button class="modal-close-btn static" id="btnCloseAccountModal">×</button>
+      </div>
+      <div class="sheet-body">
+        <input type="hidden" id="editAccId" value="" />
+        <div class="form-field">
+          <label>对象名称</label>
+          <div class="inline-ctrl">
+            <input type="color" id="editAccColor" class="color-picker-dot" value="#007AFF" title="标识色" />
+            <input type="text" id="editAccName" class="apple-input" placeholder="例如：不说AI视觉(有课)" />
+          </div>
+        </div>
+        <div class="form-field">
+          <label>小红书主页链接（必填，复制目标主页链接）</label>
+          <input type="text" id="editAccUrl" class="apple-input" placeholder="https://www.xiaohongshu.com/user/profile/..." />
+        </div>
+        <div class="form-field">
+          <label>小红书号（选填，便于核对）</label>
+          <input type="text" id="editAccRedId" class="apple-input" placeholder="例如：27008980824" />
+        </div>
+        <div class="form-field">
+          <label>赛道/内容定位备注（选填，辅助自动智能分类）</label>
+          <input type="text" id="editAccNotes" class="apple-input" placeholder="例如：AI商业摄影、电商视觉、穿搭博主、探店美食…" />
+        </div>
+      </div>
+      <div class="sheet-foot">
+        <button class="btn btn-glass" id="btnCancelAccountModal">取消</button>
+        <button class="btn btn-primary" id="btnConfirmAccountModal">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 飞书报文预览弹窗 ================= -->
+  <div class="modal-backdrop" id="feishuPreviewBackdrop" aria-hidden="true">
+    <div class="modal-sheet compact-sheet wide" role="dialog" aria-modal="true">
+      <div class="sheet-head">
+        <h3>飞书交互卡片预留报文</h3>
+        <button class="modal-close-btn static" id="btnCloseFeishuPreview">×</button>
+      </div>
+      <div class="sheet-body">
+        <p class="settings-hint" id="feishuPreviewHint"></p>
+        <pre class="code-preview" id="feishuPreviewCode"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

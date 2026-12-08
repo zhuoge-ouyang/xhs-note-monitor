@@ -1,0 +1,917 @@
+"""小红书独立持久化浏览器会话、登录态管理与 24 小时新笔记/原图抓取引擎。"""
+
+from __future__ import annotations
+
+import os
+import random
+import re
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any, Callable, Optional
+from urllib.parse import quote
+
+from playwright.sync_api import BrowserContext, Page, Response, sync_playwright
+
+from .classifier import classify_note
+from .models import AccountConfig, AppConfig, CrawlRunResult, NoteRecord
+from .paths import BROWSER_PROFILE_DIR, ensure_runtime_dirs
+from .storage import NoteStorage
+
+LogCallback = Callable[[str, str], None]  # (level, message)
+ProgressCallback = Callable[[dict[str, Any]], None]
+
+# 在小红书页面中解包 __INITIAL_STATE__（兼容 Vue3 Ref / Pinia 响应式对象）
+JS_EXTRACT_PROFILE_NOTES = """
+() => {
+  const unwrap = (v) => (v && typeof v === 'object' && '_rawValue' in v) ? v._rawValue : (v && typeof v === 'object' && 'value' in v && Object.keys(v).length <= 4 ? v.value : v);
+  const state = window.__INITIAL_STATE__;
+  if (!state) return { userInfo: null, notes: [], loggedIn: null };
+  const userState = state.user || {};
+  const userPageData = unwrap(userState.userPageData) || {};
+  const basicInfo = (userPageData.basicInfo) || {};
+  const loggedIn = unwrap(userState.loggedIn);
+  const rawNotes = unwrap(userState.notes) || [];
+  const flatNotes = [];
+  const pushNote = (item) => {
+    if (!item || typeof item !== 'object') return;
+    if (Array.isArray(item)) {
+      item.forEach(pushNote);
+      return;
+    }
+    const card = item.noteCard || item.note_card || item;
+    const noteId = item.id || item.noteId || item.note_id || card.noteId || card.note_id || '';
+    if (!noteId) return;
+    const interact = card.interactInfo || card.interact_info || {};
+    flatNotes.push({
+      note_id: String(noteId),
+      xsec_token: String(item.xsecToken || item.xsec_token || card.xsecToken || card.xsec_token || ''),
+      title: String(card.displayTitle || card.display_title || card.title || ''),
+      type: String(card.type || 'normal'),
+      is_pinned: Boolean(interact.sticky || card.sticky || item.sticky || false),
+      liked_count: String(interact.likedCount || interact.liked_count || '0'),
+    });
+  };
+  pushNote(rawNotes);
+  return {
+    loggedIn: typeof loggedIn === 'boolean' ? loggedIn : null,
+    userInfo: {
+      nickname: basicInfo.nickname || '',
+      red_id: basicInfo.redId || basicInfo.red_id || '',
+      desc: basicInfo.desc || '',
+    },
+    notes: flatNotes,
+  };
+}
+"""
+
+JS_EXTRACT_NOTE_DETAIL = """
+(noteId) => {
+  const unwrap = (v) => (v && typeof v === 'object' && '_rawValue' in v) ? v._rawValue : (v && typeof v === 'object' && 'value' in v && Object.keys(v).length <= 4 ? v.value : v);
+  const state = window.__INITIAL_STATE__;
+  if (!state || !state.note) return null;
+  const detailMap = unwrap(state.note.noteDetailMap) || {};
+  let entry = detailMap[noteId];
+  if (!entry) {
+    const keys = Object.keys(detailMap);
+    if (keys.length > 0) entry = detailMap[keys[0]];
+  }
+  if (!entry) return null;
+  const note = unwrap(entry.note) || entry.note || entry;
+  if (!note || typeof note !== 'object') return null;
+  return JSON.parse(JSON.stringify(note));
+}
+"""
+
+JS_EXTRACT_SELF_USER = """
+() => {
+  const unwrap = (v) => (v && typeof v === 'object' && '_rawValue' in v) ? v._rawValue : v;
+  const state = window.__INITIAL_STATE__;
+  if (!state || !state.user) return null;
+  const info = unwrap(state.user.userInfo) || {};
+  const loggedIn = unwrap(state.user.loggedIn);
+  return {
+    loggedIn: Boolean(loggedIn || (info && (info.userId || info.user_id) && !info.guest)),
+    guest: Boolean(info && info.guest),
+    nickname: (info && (info.nickname || info.nickName)) || '',
+    userId: (info && (info.userId || info.user_id)) || '',
+    redId: (info && (info.redId || info.red_id)) || '',
+  };
+}
+"""
+
+TOPIC_TAG_RE = re.compile(r"#([^#\s\[\]]+)(?:\[话题\])?#?")
+
+
+def detect_system_browser(custom_path: str = "") -> Optional[str]:
+    """自动寻找本机已安装的 Chrome 或 Edge 浏览器，避免打包数百 MB 浏览器内核。"""
+    if custom_path and Path(custom_path).exists():
+        return custom_path
+
+    candidates = [
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Google/Chrome/Application/chrome.exe",
+        Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")) / "Microsoft/Edge/Application/msedge.exe",
+        Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")) / "Microsoft/Edge/Application/msedge.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft/Edge/Application/msedge.exe",
+    ]
+    for path in candidates:
+        if path and path.is_file():
+            return str(path)
+    return None
+
+
+def _normalize_url(url: str) -> str:
+    if not url:
+        return ""
+    u = url.strip()
+    if u.startswith("//"):
+        return "https:" + u
+    if u.startswith("http://"):
+        return "https://" + u[len("http://"):]
+    return u
+
+
+def parse_note_detail_payload(
+    raw: dict[str, Any],
+    account: AccountConfig,
+    note_url: str,
+    rules: list[Any],
+    is_pinned: bool = False,
+    auto_smart_classify: bool = True,
+) -> Optional[NoteRecord]:
+    """将小红书 feed / __INITIAL_STATE__ 的单篇笔记结构解析为标准 NoteRecord。"""
+    if not isinstance(raw, dict):
+        return None
+    card = raw.get("note_card") or raw.get("noteCard") or raw
+    if not isinstance(card, dict):
+        return None
+
+    note_id = str(
+        card.get("note_id")
+        or card.get("noteId")
+        or raw.get("id")
+        or raw.get("note_id")
+        or ""
+    ).strip()
+    if not note_id:
+        return None
+
+    title = str(card.get("title") or card.get("display_title") or card.get("displayTitle") or "").strip()
+    desc = str(card.get("desc") or "").strip()
+    note_type = str(card.get("type") or "normal").strip().lower()
+    ip_location = str(card.get("ip_location") or card.get("ipLocation") or "").strip()
+
+    # 时间戳解析（毫秒）
+    ts_raw = (
+        card.get("time")
+        or card.get("create_time")
+        or card.get("createTime")
+        or card.get("last_update_time")
+        or card.get("lastUpdateTime")
+        or 0
+    )
+    try:
+        ts_val = int(ts_raw)
+    except (TypeError, ValueError):
+        ts_val = 0
+    if 0 < ts_val < 10_000_000_000:
+        ts_val *= 1000
+
+    if ts_val > 0:
+        dt = datetime.fromtimestamp(ts_val / 1000.0)
+        publish_time = dt.strftime("%Y-%m-%d %H:%M:%S")
+        publish_date = dt.strftime("%Y-%m-%d")
+    else:
+        publish_time = ""
+        publish_date = ""
+
+    # 话题标签
+    tags: list[str] = []
+    for tag_item in card.get("tag_list") or card.get("tagList") or []:
+        if isinstance(tag_item, dict):
+            t_name = str(tag_item.get("name") or "").strip()
+            if t_name and t_name not in tags:
+                tags.append(t_name)
+    for m in TOPIC_TAG_RE.findall(desc):
+        clean_t = m.strip()
+        if clean_t and clean_t not in tags:
+            tags.append(clean_t)
+
+    # 互动数据
+    interact = card.get("interact_info") or card.get("interactInfo") or {}
+    liked = str(interact.get("liked_count") or interact.get("likedCount") or "0")
+    collected = str(interact.get("collected_count") or interact.get("collectedCount") or "0")
+    comment = str(interact.get("comment_count") or interact.get("commentCount") or "0")
+    share = str(interact.get("share_count") or interact.get("shareCount") or "0")
+
+    # 全部高清原图提取（按 scene 优先挑选 WB_DFT 原图）
+    image_urls: list[str] = []
+    for img in card.get("image_list") or card.get("imageList") or []:
+        if not isinstance(img, dict):
+            continue
+        chosen = ""
+        info_list = img.get("info_list") or img.get("infoList") or []
+        for info in info_list:
+            if isinstance(info, dict) and str(info.get("image_scene") or info.get("imageScene") or "").upper() == "WB_DFT":
+                if info.get("url"):
+                    chosen = str(info["url"])
+                    break
+        if not chosen:
+            chosen = str(
+                img.get("url_default")
+                or img.get("urlDefault")
+                or img.get("url")
+                or img.get("url_pre")
+                or img.get("urlPre")
+                or ""
+            )
+        if not chosen and info_list and isinstance(info_list[0], dict):
+            chosen = str(info_list[0].get("url") or "")
+        chosen = _normalize_url(chosen)
+        if chosen and chosen not in image_urls:
+            image_urls.append(chosen)
+
+    # 视频直链提取
+    video_url = ""
+    video_obj = card.get("video") or {}
+    if isinstance(video_obj, dict):
+        media = video_obj.get("media") or {}
+        stream = media.get("stream") or {}
+        for codec in ("h264", "h265", "av1"):
+            candidates = stream.get(codec) or []
+            if isinstance(candidates, list) and candidates:
+                first = candidates[0]
+                if isinstance(first, dict):
+                    master = first.get("master_url") or first.get("masterUrl") or ""
+                    if not master:
+                        backups = first.get("backup_urls") or first.get("backupUrls") or []
+                        if backups:
+                            master = backups[0]
+                    if master:
+                        video_url = _normalize_url(str(master))
+                        break
+
+    # 作者昵称回填
+    user_obj = card.get("user") or {}
+    real_author = str(user_obj.get("nickname") or user_obj.get("nick_name") or "").strip() or account.name
+
+    # 自动智能分类（自定义规则 + 跨领域内容自适应语义识别 + 话题自动归纳）
+    cls_res = classify_note(
+        title=title,
+        desc=desc,
+        tags=tags,
+        note_type=note_type,
+        rules=rules,
+        auto_smart=auto_smart_classify,
+        account_hint=account.auto_classify_hint or account.notes,
+    )
+
+    return NoteRecord(
+        note_id=note_id,
+        account_id=account.id,
+        account_name=real_author,
+        title=title or (desc[:24] if desc else "无标题笔记"),
+        desc=desc,
+        note_type="video" if (note_type == "video" or bool(video_url)) else "normal",
+        publish_time=publish_time,
+        publish_timestamp_ms=ts_val,
+        publish_date=publish_date,
+        captured_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        category=cls_res.category,
+        category_color=cls_res.color,
+        classify_source=cls_res.source,
+        matched_keywords=cls_res.matched_keywords,
+        tags=tags,
+        liked_count=liked,
+        collected_count=collected,
+        comment_count=comment,
+        share_count=share,
+        note_url=note_url,
+        image_urls=image_urls,
+        video_url=video_url,
+        is_pinned=is_pinned,
+        ip_location=ip_location,
+    )
+
+
+class XiaohongshuCrawler:
+    """小红书持久化浏览器爬取引擎（串行安全访问 browser_profile）。"""
+
+    def __init__(self, storage: NoteStorage, log_cb: Optional[LogCallback] = None) -> None:
+        ensure_runtime_dirs()
+        self.storage = storage
+        self._log_cb = log_cb
+        self._browser_lock = threading.Lock()
+        self._cancel_event = threading.Event()
+
+    def _log(self, level: str, message: str) -> None:
+        if self._log_cb:
+            self._log_cb(level, message)
+
+    def request_cancel(self) -> None:
+        self._cancel_event.set()
+
+    def _launch_context(self, p: Any, headless: bool, browser_executable: str = "") -> BrowserContext:
+        exe = detect_system_browser(browser_executable)
+        if not exe:
+            raise RuntimeError("未检测到本机 Chrome 或 Edge 浏览器，请在设置中指定浏览器路径。")
+        return p.chromium.launch_persistent_context(
+            user_data_dir=str(BROWSER_PROFILE_DIR),
+            executable_path=exe,
+            headless=headless,
+            viewport={"width": 1366, "height": 860},
+            locale="zh-CN",
+            timezone_id="Asia/Shanghai",
+            args=[
+                "--disable-blink-features=AutomationControlled",
+                "--no-first-run",
+                "--no-default-browser-check",
+            ],
+        )
+
+    def _check_page_logged_in(self, context: BrowserContext, page: Page) -> dict[str, Any]:
+        """在当前页面上下文中综合 Cookie 与页面用户信息判断登录态。"""
+        cookies = context.cookies("https://www.xiaohongshu.com")
+        cookie_names = {c.get("name") for c in cookies}
+        has_session = "web_session" in cookie_names
+
+        user_meta: dict[str, Any] = {}
+        try:
+            res = page.evaluate(JS_EXTRACT_SELF_USER)
+            if isinstance(res, dict):
+                user_meta = res
+        except Exception:
+            pass
+
+        logged_in = bool(has_session and not user_meta.get("guest", False))
+        if user_meta.get("loggedIn") is True:
+            logged_in = True
+        return {
+            "logged_in": logged_in,
+            "nickname": str(user_meta.get("nickname") or ""),
+            "red_id": str(user_meta.get("redId") or ""),
+            "user_id": str(user_meta.get("userId") or ""),
+        }
+
+    def check_login_status(self, browser_executable: str = "", quick_only: bool = False) -> dict[str, Any]:
+        """检测独立浏览器档案中的小红书登录状态。"""
+        if not BROWSER_PROFILE_DIR.exists() or not any(BROWSER_PROFILE_DIR.iterdir()):
+            return {
+                "logged_in": False,
+                "nickname": "",
+                "message": "尚未登录小红书，请点击「登录小红书」扫码。",
+            }
+
+        if quick_only:
+            # 仅快速检查档案是否存在，避免启动界面时卡顿
+            cookies_db = BROWSER_PROFILE_DIR / "Default" / "Network" / "Cookies"
+            alt_db = BROWSER_PROFILE_DIR / "Default" / "Cookies"
+            has_profile = cookies_db.exists() or alt_db.exists()
+            return {
+                "logged_in": has_profile,
+                "nickname": "",
+                "unverified": True,
+                "message": "已检测到本地登录档案（抓取时会自动校验有效性）。" if has_profile else "尚未登录小红书。",
+            }
+
+        if not self._browser_lock.acquire(blocking=False):
+            return {"logged_in": False, "busy": True, "message": "浏览器正在执行任务中，请稍候。"}
+
+        try:
+            with sync_playwright() as p:
+                context = self._launch_context(p, headless=True, browser_executable=browser_executable)
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    me_payload: dict[str, Any] = {}
+
+                    def on_resp(resp: Response) -> None:
+                        if "/api/sns/web/v2/user/me" in resp.url:
+                            try:
+                                data = resp.json()
+                                if isinstance(data, dict) and isinstance(data.get("data"), dict):
+                                    me_payload.update(data["data"])
+                            except Exception:
+                                pass
+
+                    page.on("response", on_resp)
+                    page.goto("https://www.xiaohongshu.com/explore", wait_until="domcontentloaded", timeout=25000)
+                    page.wait_for_timeout(2500)
+
+                    status = self._check_page_logged_in(context, page)
+                    if me_payload:
+                        is_guest = bool(me_payload.get("guest", True))
+                        status["logged_in"] = not is_guest
+                        status["nickname"] = str(me_payload.get("nickname") or status["nickname"])
+                        status["red_id"] = str(me_payload.get("red_id") or status["red_id"])
+
+                    status["message"] = (
+                        f"已登录：{status['nickname'] or '小红书账号'}"
+                        if status["logged_in"]
+                        else "登录态已过期或未登录，请重新扫码。"
+                    )
+                    return status
+                finally:
+                    context.close()
+        except Exception as exc:
+            return {"logged_in": False, "nickname": "", "message": f"状态检测异常：{exc}"}
+        finally:
+            self._browser_lock.release()
+
+    def open_login_window(
+        self,
+        browser_executable: str = "",
+        timeout_sec: int = 300,
+    ) -> dict[str, Any]:
+        """打开独立的真实 Chrome 窗口供用户手动扫码登录，并自动保存会话。"""
+        if not self._browser_lock.acquire(blocking=False):
+            return {"success": False, "logged_in": False, "message": "当前有抓取或登录窗口正在运行，请先完成。"}
+
+        self._log("info", "正在打开独立的小红书登录窗口，请在弹出的浏览器中扫码登录…")
+        try:
+            with sync_playwright() as p:
+                context = self._launch_context(p, headless=False, browser_executable=browser_executable)
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    me_payload: dict[str, Any] = {}
+
+                    def on_resp(resp: Response) -> None:
+                        if "/api/sns/web/v2/user/me" in resp.url:
+                            try:
+                                data = resp.json()
+                                if isinstance(data, dict) and isinstance(data.get("data"), dict):
+                                    me_payload.update(data["data"])
+                            except Exception:
+                                pass
+
+                    page.on("response", on_resp)
+                    page.goto("https://www.xiaohongshu.com/explore", wait_until="domcontentloaded", timeout=30000)
+
+                    deadline = time.time() + timeout_sec
+                    while time.time() < deadline:
+                        if page.is_closed():
+                            break
+                        if me_payload and me_payload.get("guest") is False:
+                            nick = str(me_payload.get("nickname") or "小红书账号")
+                            self._log("success", f"检测到小红书登录成功：{nick}，正在保存会话…")
+                            page.wait_for_timeout(2200)
+                            return {
+                                "success": True,
+                                "logged_in": True,
+                                "nickname": nick,
+                                "message": f"登录成功（{nick}），会话已本地保存。",
+                            }
+                        try:
+                            st = self._check_page_logged_in(context, page)
+                            if st["logged_in"] and st.get("nickname"):
+                                self._log("success", f"检测到小红书登录成功：{st['nickname']}，正在保存会话…")
+                                page.wait_for_timeout(2000)
+                                return {
+                                    "success": True,
+                                    "logged_in": True,
+                                    "nickname": st["nickname"],
+                                    "message": f"登录成功（{st['nickname']}），会话已本地保存。",
+                                }
+                        except Exception:
+                            pass
+                        time.sleep(1.5)
+
+                    # 用户可能手动登录完直接关闭窗口，最后再检查一次 Cookie
+                    cookies = context.cookies("https://www.xiaohongshu.com")
+                    if any(c.get("name") == "web_session" for c in cookies):
+                        self._log("success", "已保存小红书登录会话。")
+                        return {
+                            "success": True,
+                            "logged_in": True,
+                            "nickname": str(me_payload.get("nickname") or ""),
+                            "message": "已保存小红书登录会话。",
+                        }
+                    self._log("warn", "登录窗口已关闭，未检测到有效登录会话。")
+                    return {"success": False, "logged_in": False, "message": "未检测到有效登录，请重试扫码。"}
+                finally:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+        except Exception as exc:
+            self._log("error", f"打开登录窗口失败：{exc}")
+            return {"success": False, "logged_in": False, "message": f"打开登录窗口失败：{exc}"}
+        finally:
+            self._browser_lock.release()
+
+    def _is_captcha_page(self, page: Page) -> bool:
+        url = (page.url or "").lower()
+        if "captcha" in url or "security" in url:
+            return True
+        try:
+            body_text = page.locator("body").inner_text(timeout=1500)
+            if any(k in body_text for k in ("安全验证", "请完成安全验证", "滑动验证")):
+                return True
+        except Exception:
+            pass
+        return False
+
+    def _build_profile_url(self, account: AccountConfig) -> str:
+        if account.profile_url:
+            return account.profile_url.strip()
+        if account.user_id:
+            return f"https://www.xiaohongshu.com/user/profile/{account.user_id.strip()}"
+        return ""
+
+    def _fetch_profile_notes(
+        self,
+        page: Page,
+        account: AccountConfig,
+        max_notes: int,
+    ) -> tuple[list[dict[str, Any]], str, bool, str]:
+        """打开目标主页，拦截官方作品接口并融合 SSR 首屏笔记。
+
+        返回: (notes_list, real_nickname, login_expired, error_msg)
+        """
+        profile_url = self._build_profile_url(account)
+        if not profile_url:
+            return [], account.name, False, f"账号「{account.name}」未配置主页链接或 User ID。"
+
+        intercepted_notes: list[dict[str, Any]] = []
+        api_login_expired = False
+
+        def on_response(resp: Response) -> None:
+            nonlocal api_login_expired
+            if "/api/sns/web/v1/user_posted" not in resp.url:
+                return
+            try:
+                payload = resp.json()
+            except Exception:
+                return
+            if not isinstance(payload, dict):
+                return
+            code = payload.get("code")
+            if code in (-100, -101, 401):
+                api_login_expired = True
+                return
+            data = payload.get("data") or {}
+            for item in data.get("notes") or []:
+                if not isinstance(item, dict):
+                    continue
+                nid = str(item.get("note_id") or item.get("id") or "").strip()
+                if not nid:
+                    continue
+                interact = item.get("interact_info") or {}
+                intercepted_notes.append(
+                    {
+                        "note_id": nid,
+                        "xsec_token": str(item.get("xsec_token") or ""),
+                        "title": str(item.get("display_title") or item.get("title") or ""),
+                        "type": str(item.get("type") or "normal"),
+                        "is_pinned": bool(interact.get("sticky") or item.get("sticky") or False),
+                        "liked_count": str(interact.get("liked_count") or "0"),
+                    }
+                )
+
+        page.on("response", on_response)
+        try:
+            self._log("info", f"正在访问「{account.name}」主页…")
+            page.goto(profile_url, wait_until="domcontentloaded", timeout=35000)
+            page.wait_for_timeout(3200)
+
+            if self._is_captcha_page(page):
+                return [], account.name, False, "触发小红书安全验证，已主动暂停。请稍后再试或点击登录窗口人工确认。"
+
+            if api_login_expired or "/login" in (page.url or "").lower():
+                return [], account.name, True, "小红书登录态已过期，请点击「登录小红书」重新扫码。"
+
+            # 温和滚动一次以触发更多作品加载（如果列表超过首屏）
+            if len(intercepted_notes) < max_notes:
+                page.mouse.wheel(0, 1200)
+                page.wait_for_timeout(1800)
+
+            ssr_data: dict[str, Any] = {}
+            try:
+                res = page.evaluate(JS_EXTRACT_PROFILE_NOTES)
+                if isinstance(res, dict):
+                    ssr_data = res
+            except Exception:
+                pass
+
+            if ssr_data.get("loggedIn") is False and not intercepted_notes:
+                return [], account.name, True, "当前处于未登录状态，无法完整读取主页笔记，请重新扫码。"
+
+            real_name = account.name
+            u_info = ssr_data.get("userInfo") or {}
+            if isinstance(u_info, dict):
+                if u_info.get("nickname"):
+                    real_name = str(u_info["nickname"]).strip()
+                if u_info.get("desc") and not account.auto_classify_hint:
+                    account.auto_classify_hint = str(u_info["desc"]).strip()[:200]
+                if u_info.get("red_id") and not account.red_id:
+                    account.red_id = str(u_info["red_id"]).strip()
+
+            # 合并 API 拦截结果与 SSR 首屏笔记（按 note_id 去重并保留原顺序）
+            merged: list[dict[str, Any]] = []
+            seen: set[str] = set()
+            for src_list in (intercepted_notes, ssr_data.get("notes") or []):
+                for item in src_list:
+                    nid = str(item.get("note_id") or "").strip()
+                    if not nid or nid in seen:
+                        continue
+                    seen.add(nid)
+                    merged.append(item)
+                    if len(merged) >= max_notes:
+                        break
+                if len(merged) >= max_notes:
+                    break
+
+            if not merged:
+                return [], real_name, False, (
+                    "未能从主页读取到笔记列表（可能主页链接中的临时令牌已过期、页面结构变动或账号暂无公开笔记）。"
+                )
+
+            return merged, real_name, False, ""
+        finally:
+            try:
+                page.remove_listener("response", on_response)
+            except Exception:
+                pass
+
+    def _fetch_note_detail(
+        self,
+        page: Page,
+        note_id: str,
+        xsec_token: str,
+    ) -> tuple[Optional[dict[str, Any]], str, bool, str]:
+        """进入单篇笔记详情页，提取完整正文、精准时间戳、高清图片列表和视频地址。"""
+        if xsec_token:
+            note_url = (
+                f"https://www.xiaohongshu.com/explore/{note_id}"
+                f"?xsec_token={quote(xsec_token, safe='')}&xsec_source=pc_user"
+            )
+        else:
+            note_url = f"https://www.xiaohongshu.com/explore/{note_id}"
+
+        feed_item: dict[str, Any] = {}
+        login_expired = False
+
+        def on_response(resp: Response) -> None:
+            nonlocal login_expired
+            if "/api/sns/web/v1/feed" not in resp.url:
+                return
+            try:
+                payload = resp.json()
+            except Exception:
+                return
+            if not isinstance(payload, dict):
+                return
+            if payload.get("code") in (-100, -101, 401):
+                login_expired = True
+                return
+            items = (payload.get("data") or {}).get("items") or []
+            if items and isinstance(items[0], dict):
+                feed_item.update(items[0])
+
+        page.on("response", on_response)
+        try:
+            page.goto(note_url, wait_until="domcontentloaded", timeout=30000)
+            page.wait_for_timeout(2000)
+
+            if self._is_captcha_page(page):
+                return None, note_url, False, "访问笔记详情时触发小红书安全验证，已停止本次抓取。"
+
+            if login_expired:
+                return None, note_url, True, "小红书登录态已过期。"
+
+            if feed_item:
+                return feed_item, note_url, False, ""
+
+            try:
+                ssr_note = page.evaluate(JS_EXTRACT_NOTE_DETAIL, note_id)
+                if isinstance(ssr_note, dict) and (ssr_note.get("noteId") or ssr_note.get("note_id") or ssr_note.get("title") or ssr_note.get("desc")):
+                    return ssr_note, note_url, False, ""
+            except Exception:
+                pass
+
+            return None, note_url, False, f"未能解析笔记 {note_id} 的详情数据。"
+        finally:
+            try:
+                page.remove_listener("response", on_response)
+            except Exception:
+                pass
+
+    def run_crawl(
+        self,
+        config: AppConfig,
+        window_hours_override: Optional[int] = None,
+        target_account_ids: Optional[list[str]] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+    ) -> CrawlRunResult:
+        """执行一次完整的监控账号 24 小时新笔记与图片抓取任务（支持全部启用账号或指定单个账号）。"""
+        started_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self._cancel_event.clear()
+
+        if not self._browser_lock.acquire(blocking=False):
+            return CrawlRunResult(
+                success=False,
+                started_at=started_at,
+                finished_at=datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                error_message="已有抓取或登录任务正在运行中，请稍候再试。",
+            )
+
+        window_hours = int(window_hours_override or config.window_hours or 24)
+        cutoff_ms = int((datetime.now() - timedelta(hours=window_hours)).timestamp() * 1000)
+        if target_account_ids:
+            id_set = set(target_account_ids)
+            enabled_accounts = [a for a in config.accounts if a.id in id_set]
+        else:
+            enabled_accounts = [a for a in config.accounts if a.enabled]
+
+        result = CrawlRunResult(
+            success=True,
+            started_at=started_at,
+            finished_at="",
+        )
+
+        if not enabled_accounts:
+            result.success = False
+            result.error_message = "没有启用任何监控账号，请先在账号设置中启用至少一个目标。"
+            result.finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            self._browser_lock.release()
+            return result
+
+        def emit_progress(stage: str, current: int = 0, total: int = 0, detail: str = "") -> None:
+            if progress_cb:
+                progress_cb({"stage": stage, "current": current, "total": total, "detail": detail})
+
+        try:
+            self._log("info", f"开始抓取任务：检查 {len(enabled_accounts)} 个账号近 {window_hours} 小时内新笔记…")
+            emit_progress("starting", 0, len(enabled_accounts), "正在启动独立浏览器会话…")
+
+            with sync_playwright() as p:
+                context = self._launch_context(
+                    p,
+                    headless=config.headless_crawl,
+                    browser_executable=config.browser_executable,
+                )
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+
+                    # 先校验登录态
+                    page.goto("https://www.xiaohongshu.com/explore", wait_until="domcontentloaded", timeout=30000)
+                    page.wait_for_timeout(2000)
+                    if self._is_captcha_page(page):
+                        result.success = False
+                        result.error_message = "触发小红书安全验证，已主动暂停。请稍后再试或打开登录窗口确认。"
+                        self._log("warn", result.error_message)
+                        return result
+
+                    login_info = self._check_page_logged_in(context, page)
+                    if not login_info["logged_in"]:
+                        result.success = False
+                        result.login_expired = True
+                        result.error_message = "尚未登录小红书或登录态已过期，请先点击「登录小红书」扫码。"
+                        self._log("warn", result.error_message)
+                        return result
+
+                    for acc_idx, acc in enumerate(enabled_accounts, start=1):
+                        if self._cancel_event.is_set():
+                            self._log("warn", "任务已被手动中止。")
+                            break
+
+                        result.accounts_checked += 1
+                        emit_progress("profile", acc_idx, len(enabled_accounts), f"正在读取「{acc.name}」主页…")
+
+                        profile_notes, real_name, expired, err_msg = self._fetch_profile_notes(
+                            page, acc, max_notes=config.max_scan_notes
+                        )
+                        if expired:
+                            result.success = False
+                            result.login_expired = True
+                            result.error_message = err_msg
+                            self._log("warn", err_msg)
+                            break
+                        if err_msg:
+                            result.success = False
+                            result.error_message = err_msg
+                            self._log("error", err_msg)
+                            continue
+
+                        if real_name and real_name != acc.name:
+                            acc.name = real_name
+
+                        self._log("info", f"「{acc.name}」主页发现 {len(profile_notes)} 篇近期笔记，开始筛选近 {window_hours} 小时新帖…")
+
+                        consecutive_older = 0
+                        total_candidates = len(profile_notes)
+
+                        for idx, item in enumerate(profile_notes, start=1):
+                            if self._cancel_event.is_set():
+                                break
+
+                            nid = item["note_id"]
+                            xsec = item.get("xsec_token", "")
+                            is_pinned = bool(item.get("is_pinned", False))
+                            short_title = item.get("title") or nid[:10]
+                            result.notes_scanned += 1
+
+                            emit_progress(
+                                "note",
+                                idx,
+                                total_candidates,
+                                f"核查 ({idx}/{total_candidates})：{short_title[:20]}",
+                            )
+
+                            if self.storage.has_note(nid):
+                                result.skipped_existing += 1
+                                self._log("info", f"已存档跳过：{short_title}")
+                                continue
+
+                            # 控制请求节奏，友好访问
+                            delay = max(1.0, config.request_delay_sec) + random.uniform(0.2, 1.1)
+                            time.sleep(delay)
+
+                            raw_detail, note_url, detail_expired, detail_err = self._fetch_note_detail(
+                                page, nid, xsec
+                            )
+                            if detail_expired:
+                                result.success = False
+                                result.login_expired = True
+                                result.error_message = detail_err
+                                self._log("warn", detail_err)
+                                break
+                            if detail_err or not raw_detail:
+                                self._log("warn", detail_err or f"跳过无法解析的笔记：{short_title}")
+                                if "安全验证" in (detail_err or ""):
+                                    result.success = False
+                                    result.error_message = detail_err
+                                    break
+                                continue
+
+                            rec = parse_note_detail_payload(
+                                raw=raw_detail,
+                                account=acc,
+                                note_url=note_url,
+                                rules=config.categories,
+                                is_pinned=is_pinned,
+                                auto_smart_classify=config.auto_smart_classify,
+                            )
+                            if not rec:
+                                continue
+
+                            # 精准判断发布时间是否在窗口内
+                            if rec.publish_timestamp_ms > 0 and rec.publish_timestamp_ms < cutoff_ms:
+                                result.skipped_older += 1
+                                self._log(
+                                    "info",
+                                    f"超出 {window_hours} 小时范围跳过：{rec.title}（发布于 {rec.publish_time}）",
+                                )
+                                if not is_pinned:
+                                    consecutive_older += 1
+                                    if consecutive_older >= 3:
+                                        self._log("info", f"已连续遇到 3 篇超过 {window_hours} 小时的旧笔记，提前结束本账号扫描。")
+                                        break
+                                continue
+
+                            consecutive_older = 0
+                            self._log(
+                                "info",
+                                f"命中新笔记 [{rec.category}]：{rec.title}（{rec.publish_time}，{len(rec.image_urls)} 图）",
+                            )
+
+                            saved_rec, img_cnt, vid_cnt = self.storage.save_note(
+                                rec,
+                                download_media=True,
+                                download_video=config.download_videos,
+                                log_fn=lambda msg: self._log("warn", msg),
+                            )
+                            result.new_notes.append(saved_rec)
+                            result.images_downloaded += img_cnt
+                            result.videos_downloaded += vid_cnt
+                            self._log(
+                                "success",
+                                f"已归档 [{saved_rec.category}]《{saved_rec.title}》— 保存 {img_cnt} 张图片"
+                                + (f" + {vid_cnt} 个视频" if vid_cnt else ""),
+                            )
+
+                        if result.login_expired or (not result.success and "安全验证" in result.error_message):
+                            break
+                finally:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+        except Exception as exc:
+            result.success = False
+            result.error_message = f"抓取过程出现异常：{exc}"
+            self._log("error", result.error_message)
+        finally:
+            result.finished_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            emit_progress("idle", 0, 0, "抓取结束")
+            self._browser_lock.release()
+
+        if result.success:
+            self._log(
+                "success",
+                f"本轮巡检完成：新增 {len(result.new_notes)} 篇笔记、下载 {result.images_downloaded} 张图片"
+                f"（已存在跳过 {result.skipped_existing} 篇，超时段跳过 {result.skipped_older} 篇）。",
+            )
+        return result
