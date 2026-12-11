@@ -128,6 +128,30 @@ def detect_system_browser(custom_path: str = "") -> Optional[str]:
     return None
 
 
+def extract_note_url_info(raw_text: str) -> tuple[str, str, str]:
+    """从单条链接或小红书 App 分享文本中提取 (url, note_id, xsec_token)。"""
+    text = (raw_text or "").strip()
+    if not text:
+        return "", "", ""
+    url_match = re.search(r"https?://[^\s\"'<>，。！？）】》]+", text)
+    url = url_match.group(0).rstrip(".,;!?，。；！？）)】") if url_match else text
+    if not url.startswith(("http://", "https://")):
+        # 支持直接贴 24 位 note_id
+        if re.fullmatch(r"[0-9a-fA-F]{24}", text):
+            return f"https://www.xiaohongshu.com/explore/{text}", text, ""
+        return "", "", ""
+
+    parsed = urlparse(url)
+    qs = parse_qs(parsed.query)
+    xsec_token = (qs.get("xsec_token") or [""])[0].strip()
+
+    note_id = ""
+    m = re.search(r"/(?:explore|discovery/item|note)/([0-9a-zA-Z]+)", parsed.path or "")
+    if m:
+        note_id = m.group(1).strip()
+    return url, note_id, xsec_token
+
+
 def _normalize_url(url: str) -> str:
     if not url:
         return ""
@@ -1351,5 +1375,141 @@ class XiaohongshuCrawler:
         except Exception as exc:
             self._log("error", f"同步头像异常：{exc}")
             return {"ok": False, "updated": updated, "message": f"同步头像失败：{exc}"}
+        finally:
+            self._browser_lock.release()
+
+    def crawl_single_note_url(
+        self,
+        raw_input: str,
+        config: AppConfig,
+    ) -> dict[str, Any]:
+        """按单条小红书笔记链接（支持网页直链与 xhslink 分享短链）抓取并归档到本地。"""
+        url, note_id, xsec_token = extract_note_url_info(raw_input)
+        if not url:
+            return {
+                "ok": False,
+                "message": "未识别到有效的小红书笔记链接，请粘贴包含 xiaohongshu.com 或 xhslink.com 的链接。",
+            }
+
+        if not self._browser_lock.acquire(blocking=False):
+            return {"ok": False, "message": "浏览器正在执行抓取或登录任务，请稍候再试。"}
+
+        try:
+            with sync_playwright() as p:
+                context = self._launch_context(
+                    p,
+                    headless=config.headless_crawl,
+                    browser_executable=config.browser_executable,
+                )
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    # 若为分享短链（xhslink.com）或未直接包含 note_id，先跟随跳转解析真实 URL
+                    resolved_url = url
+                    if not note_id:
+                        self._log("info", f"正在解析小红书分享短链：{url}")
+                        page.goto(url, wait_until="domcontentloaded", timeout=30000)
+                        page.wait_for_timeout(1800)
+                        if self._is_captcha_page(page):
+                            return {
+                                "ok": False,
+                                "message": "打开分享链接时触发小红书安全验证，请先点击「登录小红书」或改用手动补材导入。",
+                            }
+                        resolved_url = page.url or url
+                        _, note_id, token2 = extract_note_url_info(resolved_url)
+                        if token2 and not xsec_token:
+                            xsec_token = token2
+                        if not note_id:
+                            return {
+                                "ok": False,
+                                "message": "未能从该链接解析出小红书笔记编号，请确认粘贴的是单篇笔记链接而非主页链接。",
+                            }
+
+                    self._log("info", f"正在抓取单篇笔记详情：{note_id} …")
+                    detail, final_url, detail_expired, detail_err = self._fetch_note_detail(
+                        page,
+                        note_id=note_id,
+                        xsec_token=xsec_token,
+                        direct_url=resolved_url,
+                    )
+                    if detail_expired:
+                        return {
+                            "ok": False,
+                            "login_expired": True,
+                            "message": "小红书登录态已过期，请先重新扫码登录。",
+                        }
+                    if not detail:
+                        return {
+                            "ok": False,
+                            "message": detail_err or "未能读取该笔记内容，可能链接已失效或需要重新登录。",
+                        }
+
+                    card = detail.get("note_card") or detail.get("noteCard") or detail
+                    user_obj = (card.get("user") if isinstance(card, dict) else {}) or {}
+                    author_uid = str(user_obj.get("user_id") or user_obj.get("userId") or "").strip()
+                    author_name = str(user_obj.get("nickname") or "").strip()
+
+                    matched_acc = next(
+                        (a for a in config.accounts if author_uid and (a.user_id == author_uid or a.id == author_uid)),
+                        None,
+                    )
+                    if matched_acc:
+                        target_acc = matched_acc
+                    else:
+                        target_acc = AccountConfig(
+                            id="single_imports",
+                            name=author_name or "单篇爆款导入",
+                            user_id=author_uid,
+                            notes="单篇链接直投",
+                        )
+
+                    record = parse_note_detail_payload(
+                        raw=detail,
+                        account=target_acc,
+                        note_url=final_url,
+                        rules=config.categories,
+                        auto_smart_classify=config.auto_smart_classify,
+                    )
+                    if not record:
+                        return {"ok": False, "message": "笔记详情结构解析失败，请稍后重试或改用手动导入。"}
+
+                    record.source_mode = "single_url"
+                    if not record.publish_time:
+                        now = datetime.now()
+                        record.publish_time = now.strftime("%Y-%m-%d %H:%M:%S")
+                        record.publish_date = now.strftime("%Y-%m-%d")
+                        record.publish_timestamp_ms = int(now.timestamp() * 1000)
+
+                    # 保留已存在的收藏/已读/字幕状态
+                    prev = self.storage.get_note(record.note_id)
+                    if prev:
+                        record.is_starred = prev.is_starred
+                        record.is_read = prev.is_read
+                        record.manual_transcript = prev.manual_transcript
+
+                    saved_rec, img_cnt, vid_cnt = self.storage.save_note(
+                        record,
+                        download_media=True,
+                        download_video=config.download_videos,
+                        log_fn=lambda msg: self._log("warn", msg),
+                    )
+                    self._log(
+                        "success",
+                        f"单篇导入成功：「{saved_rec.title or saved_rec.note_id}」（图 {img_cnt} 张 / 视频 {vid_cnt} 个）",
+                    )
+                    return {
+                        "ok": True,
+                        "note": saved_rec.to_dict(),
+                        "images_downloaded": img_cnt,
+                        "videos_downloaded": vid_cnt,
+                        "message": f"已抓取并归档「{saved_rec.title or saved_rec.note_id}」",
+                    }
+                finally:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+        except Exception as exc:
+            self._log("error", f"单篇链接抓取失败：{exc}")
+            return {"ok": False, "message": f"抓取单篇笔记失败：{exc}"}
         finally:
             self._browser_lock.release()

@@ -20,15 +20,22 @@ def get_app_dir() -> Path:
     return Path(__file__).resolve().parent.parent
 
 
+APP_NAME = "AIGC创作台"
+APP_SUBTITLE = "小红书对标拆解与原创工作台"
+APP_USER_MODEL_ID = "AIGCStudio.Desktop.App.1"
+
 BUNDLE_DIR = get_bundle_dir()
 APP_DIR = get_app_dir()
 UI_DIR = BUNDLE_DIR / "ui"
+ASSETS_DIR = BUNDLE_DIR / "assets"
 DATA_DIR = APP_DIR / "data"
 AVATARS_DIR = DATA_DIR / "avatars"
 BROWSER_PROFILE_DIR = DATA_DIR / "browser_profile"
 OUTPUT_DIR = APP_DIR / "output"
+AI_EXPORTS_DIR = OUTPUT_DIR / "AI拆解与仿写"
 CONFIG_FILE = APP_DIR / "config.json"
 INDEX_FILE = DATA_DIR / "notes_index.json"
+AI_WORKSPACE_FILE = DATA_DIR / "ai_workspace.json"
 LOG_FILE = DATA_DIR / "app.log"
 EXCEL_FILE = OUTPUT_DIR / "笔记总台账.xlsx"
 
@@ -39,3 +46,4 @@ def ensure_runtime_dirs() -> None:
     AVATARS_DIR.mkdir(parents=True, exist_ok=True)
     BROWSER_PROFILE_DIR.mkdir(parents=True, exist_ok=True)
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+    AI_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)

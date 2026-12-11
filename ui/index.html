@@ -3,7 +3,8 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>小红书动态监控</title>
+  <title>AIGC创作台</title>
+  <link rel="icon" type="image/png" href="/assets/app.png" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
@@ -24,16 +25,12 @@
     <!-- 左侧 macOS 磨砂侧边栏 -->
     <aside class="sidebar">
       <div class="brand-block">
-        <div class="app-icon">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="5"></rect>
-            <circle cx="12" cy="12" r="3.6"></circle>
-            <circle cx="17.2" cy="6.8" r="1" fill="currentColor" stroke="none"></circle>
-          </svg>
+        <div class="app-icon has-img">
+          <img src="/assets/app.png" alt="AIGC创作台" class="app-icon-img" />
         </div>
         <div class="brand-meta">
-          <div class="brand-title">小红书监控</div>
-          <div class="brand-sub">多对象 24h 动态归档</div>
+          <div class="brand-title">AIGC创作台</div>
+          <div class="brand-sub">对标拆解与原创工作台</div>
         </div>
       </div>
 
@@ -54,8 +51,16 @@
             <circle cx="8.5" cy="9.5" r="1.5"></circle>
             <path d="M21 15.5l-4.8-4.5a1.5 1.5 0 0 0-2.1 0L7 18"></path>
           </svg>
-          <span>笔记与图库</span>
+          <span>精选与笔记</span>
           <span class="nav-badge" id="navNotesCount">0</span>
+        </button>
+        <button class="nav-item" data-view="studio">
+          <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l2.2 5.3L19.5 10.5l-5.3 2.2L12 18l-2.2-5.3-5.3-2.2 5.3-2.2L12 3z"></path>
+            <path d="M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9L19 16z"></path>
+          </svg>
+          <span>AI 拆解仿写</span>
+          <span class="nav-badge nav-badge-ai" id="navAiCount">0</span>
         </button>
         <button class="nav-item" data-view="targets">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
@@ -63,14 +68,14 @@
             <circle cx="9" cy="7" r="4"></circle>
             <path d="M20 8v6M17 11h6"></path>
           </svg>
-          <span>监控对象与分类</span>
+          <span>对标与分类</span>
         </button>
         <button class="nav-item" data-view="settings">
           <svg class="nav-svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="12" cy="12" r="3"></circle>
             <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
           </svg>
-          <span>定时与设置</span>
+          <span>定时与 AI 设置</span>
         </button>
       </nav>
 
@@ -189,9 +194,11 @@
             </div>
             <div class="hero-account-actions">
               <button class="btn btn-soft" id="btnHeroRepairVideos" style="display:none;">补下缺失视频</button>
+              <button class="btn btn-ai-soft" id="btnHeroReviewAccount" style="display:none;">✦ AI 账号复盘</button>
               <button class="btn btn-glass" id="btnHeroOpenProfile">打开主页</button>
               <button class="btn btn-soft" id="btnHeroCrawlSingle" style="display:none;">只抓此对象</button>
-              <button class="btn btn-glass" id="btnHeroGoGallery">查看图库</button>
+              <button class="btn btn-glass" id="btnHeroImportNote">+ 贴单篇爆款</button>
+              <button class="btn btn-glass" id="btnHeroGoGallery">浏览精选</button>
             </div>
           </div>
 
@@ -280,7 +287,7 @@
           </div>
         </section>
 
-        <!-- ================= 视图 2：笔记与图库 ================= -->
+        <!-- ================= 视图 2：精选与笔记 ================= -->
         <section class="view-pane" id="view-gallery">
           <div class="glass-card filter-toolbar">
             <div class="filter-row-top">
@@ -292,6 +299,12 @@
               </div>
 
               <div class="filter-tools-right">
+                <select id="gallerySortSelect" class="glass-select" title="排序方式">
+                  <option value="newest">最新发布</option>
+                  <option value="liked">点赞最多</option>
+                  <option value="collected">收藏最多</option>
+                </select>
+
                 <select id="dateFilterSelect" class="glass-select" title="按具体日期筛选">
                   <option value="全部">全部日期</option>
                 </select>
@@ -309,13 +322,148 @@
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"></circle><line x1="20" y1="20" x2="16.65" y2="16.65"></line></svg>
                   <input type="text" id="gallerySearch" placeholder="搜索标题、正文、话题…" />
                 </div>
+
+                <button class="btn btn-primary btn-sm" id="btnGalleryImportNote">+ 导入单篇爆款</button>
               </div>
+            </div>
+
+            <div class="quick-filter-row" id="galleryQuickFilters">
+              <button class="quick-chip active" data-qfilter="all">全部笔记</button>
+              <button class="quick-chip" data-qfilter="starred">★ 已收藏</button>
+              <button class="quick-chip" data-qfilter="unread">未读</button>
+              <button class="quick-chip" data-qfilter="analyzed">✦ 已拆解</button>
+              <button class="quick-chip" data-qfilter="normal">仅图文</button>
+              <button class="quick-chip" data-qfilter="video">仅视频</button>
             </div>
 
             <div class="category-pills" id="galleryCategoryPills"></div>
           </div>
 
           <div id="galleryContainer" class="gallery-container"></div>
+        </section>
+
+        <!-- ================= 视图 3：AI 拆解与仿写工作台 ================= -->
+        <section class="view-pane" id="view-studio">
+          <div class="glass-card studio-topbar">
+            <div class="studio-selector-group">
+              <span class="studio-label">当前素材</span>
+              <select id="studioNoteSelect" class="glass-select studio-note-select"></select>
+              <button class="btn btn-glass btn-sm" id="btnStudioImportNote">+ 贴单篇链接 / 补材</button>
+            </div>
+            <div class="studio-top-actions">
+              <button class="btn btn-glass btn-sm" id="btnStudioOpenExports">打开导出目录</button>
+              <button class="btn btn-soft btn-sm" id="btnStudioGoAiSettings">配置模型密钥</button>
+            </div>
+          </div>
+
+          <div class="studio-empty" id="studioEmptyState" style="display:none;">
+            <div class="glass-card empty-state" style="padding:56px 24px;">
+              <div class="empty-icon">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75"><path d="M12 3l2.2 5.3L19.5 10.5l-5.3 2.2L12 18l-2.2-5.3-5.3-2.2 5.3-2.2L12 3z"></path></svg>
+              </div>
+              <div class="empty-title">先选一篇对标爆款，AI 立刻帮你拆透思路并出仿写框架</div>
+              <div class="empty-sub">可以在「精选与笔记」里挑任意一篇点「AI 拆解」，也可以直接贴一条小红书爆款链接或手动粘贴文案截图进来。</div>
+              <div class="head-btn-row" style="margin-top:18px;justify-content:center;">
+                <button class="btn btn-primary" id="btnStudioEmptyImport">+ 贴单篇爆款链接 / 手动导入</button>
+                <button class="btn btn-glass" id="btnStudioEmptyGallery">去精选里挑一篇</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-grid" id="studioWorkspaceBody">
+            <!-- 左栏：原笔记参考与补充材料 -->
+            <aside class="glass-card studio-source-pane">
+              <div class="studio-source-cover" id="studioSourceCover" title="点击查看高清原图 / 播放视频"></div>
+              <div class="studio-source-meta">
+                <div class="studio-source-badges" id="studioSourceBadges"></div>
+                <h3 class="studio-source-title" id="studioSourceTitle">未选择笔记</h3>
+                <div class="studio-source-sub" id="studioSourceSub"></div>
+                <div class="studio-source-stats" id="studioSourceStats"></div>
+              </div>
+
+              <div class="studio-source-actions">
+                <button class="btn btn-glass btn-xs" id="btnStudioPreviewNote">看原图/视频</button>
+                <button class="btn btn-glass btn-xs" id="btnStudioStarNote">☆ 收藏</button>
+                <button class="btn btn-glass btn-xs" id="btnStudioOpenUrl">打开原文</button>
+              </div>
+
+              <div class="studio-source-desc-wrap">
+                <div class="studio-mini-label">原笔记正文</div>
+                <div class="studio-source-desc" id="studioSourceDesc"></div>
+              </div>
+
+              <div class="studio-transcript-wrap">
+                <div class="studio-mini-label-row">
+                  <span class="studio-mini-label">口播字幕 / 补充文字稿（选填）</span>
+                  <button class="btn btn-text btn-xs" id="btnStudioSaveTranscript">保存</button>
+                </div>
+                <textarea id="studioTranscriptInput" class="apple-textarea compact" rows="4" placeholder="视频口播可自动转写，也可手动粘贴补充字幕或热门评论观点，拆解时会自动带入…"></textarea>
+              </div>
+            </aside>
+
+            <!-- 右栏：AI 爆款拆解 & 原创仿写 -->
+            <div class="studio-main-pane">
+              <div class="glass-card studio-tabs-bar">
+                <div class="segmented-control" id="studioTabSegmented">
+                  <div class="segmented-thumb" id="studioTabThumb"></div>
+                  <button class="seg-btn active" type="button" data-studio-tab="deconstruct">① 爆款思路拆解</button>
+                  <button class="seg-btn" type="button" data-studio-tab="rewrite">② 原创仿写框架</button>
+                </div>
+                <div class="studio-model-status" id="studioModelStatus"></div>
+              </div>
+
+              <!-- 子面板 1：爆款思路拆解 -->
+              <div class="studio-tab-panel active" id="studioPanelDeconstruct">
+                <div class="glass-card studio-action-card">
+                  <div class="studio-action-row">
+                    <select id="studioDeconstructProvider" class="glass-select" title="选择本次拆解使用的服务商">
+                      <option value="auto">跟随默认策略</option>
+                      <option value="openai">指定 ChatGPT</option>
+                      <option value="deepseek">指定 DeepSeek</option>
+                    </select>
+                    <input type="text" id="studioDeconstructModel" class="apple-input studio-model-input" list="allModelPresets" placeholder="模型（默认用设置）" title="可选：临时覆盖本次使用的具体模型名，例如 gpt-6.3、deepseek-reasoner；留空则使用设置页默认模型" />
+                    <input type="text" id="studioExtraContext" class="apple-input" placeholder="可选：补充你想重点拆解的点（如：重点看它怎么展示前后对比、如何引流）" />
+                    <button class="btn btn-ai-primary" id="btnRunDeconstruct">✦ 开始 AI 拆解</button>
+                  </div>
+                  <div class="studio-status-hint" id="studioDeconstructHint"></div>
+                </div>
+
+                <div id="studioDeconstructResult" class="studio-result-flow"></div>
+              </div>
+
+              <!-- 子面板 2：原创仿写框架 -->
+              <div class="studio-tab-panel" id="studioPanelRewrite">
+                <div class="glass-card studio-action-card">
+                  <div class="form-field compact">
+                    <label>选定的原创切入角度（可先拆解点选，也可直接输入）</label>
+                    <input type="text" id="rewriteAngleTitle" class="apple-input" placeholder="例如：用自有女装图实测 AI 换背景前后的补光与接触阴影对比" />
+                  </div>
+                  <div class="form-field compact">
+                    <label>你的手头素材 / 案例想法 / 想突出什么（越具体越不像洗稿）</label>
+                    <textarea id="rewriteUserIdea" class="apple-textarea compact" rows="3" placeholder="例如：我手里有 3 张自己拍的服装上身图，想分别放到阴天街景和暖光室内，顺便展示 1 张翻车图和修正步骤…"></textarea>
+                  </div>
+                  <div class="studio-action-row">
+                    <select id="rewriteFormatSelect" class="glass-select">
+                      <option value="auto">形式：跟随原笔记</option>
+                      <option value="normal">输出：小红书逐页图文</option>
+                      <option value="video">输出：短视频分镜口播</option>
+                    </select>
+                    <select id="rewriteProviderSelect" class="glass-select">
+                      <option value="auto">跟随默认策略</option>
+                      <option value="openai">指定 ChatGPT</option>
+                      <option value="deepseek">指定 DeepSeek</option>
+                    </select>
+                    <input type="text" id="rewriteModelInput" class="apple-input studio-model-input" list="allModelPresets" placeholder="模型（默认用设置）" title="可选：临时指定本次仿写模型，例如 gpt-6.3 或 deepseek-chat；留空则用设置页默认模型" />
+                    <button class="btn btn-ai-primary" id="btnRunRewrite">✦ 生成原创仿写框架</button>
+                  </div>
+                  <div class="studio-status-hint" id="studioRewriteHint"></div>
+                </div>
+
+                <div id="studioRewriteHistoryBar" class="rewrite-history-bar" style="display:none;"></div>
+                <div id="studioRewriteResult" class="studio-result-flow"></div>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- ================= 视图 3：监控对象与智能分类 ================= -->
@@ -362,9 +510,172 @@
           </div>
         </section>
 
-        <!-- ================= 视图 4：定时、登录与飞书预留 ================= -->
+        <!-- ================= 视图 5：定时、AI 大模型与登录设置 ================= -->
         <section class="view-pane" id="view-settings">
           <div class="settings-grid">
+            <!-- AI 大模型协同配置卡片（DeepSeek + ChatGPT） -->
+            <div class="glass-card section-card ai-settings-card">
+              <div class="section-head">
+                <div>
+                  <h3 class="section-title">AI 大模型配置（DeepSeek / ChatGPT）</h3>
+                  <p class="section-sub">支持自由填写任意新模型名（如 gpt-6.3、deepseek-reasoner），既可全流程用 ChatGPT，也可混合搭配</p>
+                </div>
+                <span class="chip chip-purple" id="settingsAiStatusChip">待配置</span>
+              </div>
+
+              <datalist id="deepseekModelPresets">
+                <option value="deepseek-chat"></option>
+                <option value="deepseek-reasoner"></option>
+                <option value="deepseek-vl2"></option>
+              </datalist>
+              <datalist id="openaiModelPresets">
+                <option value="gpt-6.3"></option>
+                <option value="gpt-5.4"></option>
+                <option value="gpt-5"></option>
+                <option value="gpt-4o"></option>
+                <option value="gpt-4o-mini"></option>
+                <option value="o3"></option>
+              </datalist>
+              <datalist id="allModelPresets">
+                <option value="gpt-6.3"></option>
+                <option value="gpt-5.4"></option>
+                <option value="gpt-4o"></option>
+                <option value="gpt-4o-mini"></option>
+                <option value="deepseek-chat"></option>
+                <option value="deepseek-reasoner"></option>
+                <option value="deepseek-vl2"></option>
+              </datalist>
+
+              <div class="ai-provider-grid">
+                <!-- DeepSeek -->
+                <div class="ai-provider-box">
+                  <div class="ai-provider-head">
+                    <div>
+                      <div class="setting-name">DeepSeek</div>
+                      <div class="setting-desc">中文网感强、性价比高，支持官方或中转地址</div>
+                    </div>
+                    <button type="button" class="btn btn-glass btn-xs" id="btnTestDeepseek">测试连接</button>
+                  </div>
+                  <div class="form-field compact">
+                    <label>API Key</label>
+                    <input type="password" id="optDeepseekKey" class="apple-input" placeholder="sk-..." autocomplete="off" />
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-field compact">
+                      <label>接口地址（Base URL）</label>
+                      <input type="text" id="optDeepseekUrl" class="apple-input" placeholder="https://api.deepseek.com/v1" />
+                    </div>
+                    <div class="form-field compact">
+                      <label>模型名称（可自由填写）</label>
+                      <input type="text" id="optDeepseekModel" class="apple-input" list="deepseekModelPresets" placeholder="deepseek-chat" />
+                    </div>
+                  </div>
+                  <div class="model-preset-row">
+                    <span class="preset-label">常用：</span>
+                    <button type="button" class="preset-chip" data-fill-target="optDeepseekModel" data-fill-val="deepseek-chat">deepseek-chat</button>
+                    <button type="button" class="preset-chip" data-fill-target="optDeepseekModel" data-fill-val="deepseek-reasoner">deepseek-reasoner</button>
+                    <button type="button" class="preset-chip" data-fill-target="optDeepseekModel" data-fill-val="deepseek-vl2">deepseek-vl2</button>
+                  </div>
+                  <div class="setting-row compact provider-vision-row">
+                    <div class="setting-info">
+                      <div class="setting-name">允许发送图片 / 视频帧（多模态识图）</div>
+                      <div class="setting-desc">官方 API 默认仅收文字（网页端靠内置 OCR）；如用支持识图的中转或视觉模型可开启</div>
+                    </div>
+                    <label class="apple-switch">
+                      <input type="checkbox" id="optDeepseekVision" />
+                      <span class="switch-slider"></span>
+                    </label>
+                  </div>
+                </div>
+
+                <!-- ChatGPT / OpenAI -->
+                <div class="ai-provider-box">
+                  <div class="ai-provider-head">
+                    <div>
+                      <div class="setting-name">ChatGPT（OpenAI 兼容）</div>
+                      <div class="setting-desc">支持逐图视觉拆解、视频口播转写，可全流程单独使用</div>
+                    </div>
+                    <button type="button" class="btn btn-glass btn-xs" id="btnTestOpenai">测试连接</button>
+                  </div>
+                  <div class="form-field compact">
+                    <label>API Key</label>
+                    <input type="password" id="optOpenaiKey" class="apple-input" placeholder="sk-..." autocomplete="off" />
+                  </div>
+                  <div class="form-row-2">
+                    <div class="form-field compact">
+                      <label>接口地址（国内可填中转地址）</label>
+                      <input type="text" id="optOpenaiUrl" class="apple-input" placeholder="https://api.openai.com/v1" />
+                    </div>
+                    <div class="form-field compact">
+                      <label>模型名称（支持自由填写任意版本）</label>
+                      <input type="text" id="optOpenaiModel" class="apple-input" list="openaiModelPresets" placeholder="gpt-6.3" />
+                    </div>
+                  </div>
+                  <div class="model-preset-row">
+                    <span class="preset-label">常用：</span>
+                    <button type="button" class="preset-chip" data-fill-target="optOpenaiModel" data-fill-val="gpt-6.3">gpt-6.3</button>
+                    <button type="button" class="preset-chip" data-fill-target="optOpenaiModel" data-fill-val="gpt-5.4">gpt-5.4</button>
+                    <button type="button" class="preset-chip" data-fill-target="optOpenaiModel" data-fill-val="gpt-4o">gpt-4o</button>
+                    <button type="button" class="preset-chip" data-fill-target="optOpenaiModel" data-fill-val="gpt-4o-mini">gpt-4o-mini</button>
+                  </div>
+                  <div class="setting-row compact provider-vision-row">
+                    <div class="setting-info">
+                      <div class="setting-name">允许发送图片 / 视频帧（多模态识图）</div>
+                      <div class="setting-desc">开启后拆解图文与视频时自动发送原图与关键画面帧</div>
+                    </div>
+                    <label class="apple-switch">
+                      <input type="checkbox" id="optOpenaiVision" checked />
+                      <span class="switch-slider"></span>
+                    </label>
+                  </div>
+                </div>
+              </div>
+
+              <div class="ai-strategy-presets">
+                <span class="preset-label">快捷分工预设：</span>
+                <button type="button" class="preset-chip" data-ai-strategy="openai_all">全流程 ChatGPT（一条龙全包）</button>
+                <button type="button" class="preset-chip" data-ai-strategy="hybrid">混合省钱（DeepSeek 写文案 + ChatGPT 看图）</button>
+                <button type="button" class="preset-chip" data-ai-strategy="deepseek_all">全流程 DeepSeek</button>
+              </div>
+
+              <div class="form-row-2" style="margin-top:10px;">
+                <div class="form-field compact">
+                  <label>账号复盘与原创仿写默认使用</label>
+                  <select id="optAiTextProvider" class="glass-select w-full">
+                    <option value="deepseek">DeepSeek</option>
+                    <option value="openai">ChatGPT</option>
+                  </select>
+                </div>
+                <div class="form-field compact">
+                  <label>图文 / 视频爆款拆解默认使用</label>
+                  <select id="optAiVisionProvider" class="glass-select w-full">
+                    <option value="openai">ChatGPT</option>
+                    <option value="deepseek">DeepSeek</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="setting-row compact">
+                <div class="setting-info">
+                  <div class="setting-name">拆解视频时自动语音转文字（需 ChatGPT 密钥，≤ 24MB）</div>
+                  <div class="setting-desc">开启后自动提取视频口播台词并本地缓存，下次拆解直接复用不重复花钱</div>
+                </div>
+                <label class="apple-switch">
+                  <input type="checkbox" id="optAiVideoAsr" checked />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="form-field compact" style="margin-top:10px;">
+                <label>我的账号定位与受众说明（选填，生成原创角度与仿写大纲时自动贴合）</label>
+                <input type="text" id="optCreatorPersona" class="apple-input" placeholder="例如：面向零基础创作者的 AIGC 商业视觉与 AI 实测干货博主，语言接地气、重实操对比" />
+              </div>
+
+              <div class="settings-footer-actions">
+                <button class="btn btn-primary" id="btnSaveAiSettings">保存 AI 模型设置</button>
+              </div>
+            </div>
+
             <!-- 登录会话卡片 -->
             <div class="glass-card section-card">
               <div class="section-head">
@@ -593,9 +904,11 @@
         <div class="detail-tags" id="detailTags"></div>
         <div class="detail-stats-bar" id="detailStatsBar"></div>
         <div class="detail-actions">
+          <button class="btn btn-ai-primary" id="btnDetailGoStudio">✦ AI 拆解与仿写</button>
+          <button class="btn btn-glass" id="btnDetailStar">☆ 收藏</button>
           <button class="btn btn-soft" id="btnDetailRepairVideo" style="display:none;">补下视频原片</button>
-          <button class="btn btn-primary" id="btnDetailOpenFolder">打开本地图片目录</button>
-          <button class="btn btn-glass" id="btnDetailOpenUrl">浏览器查看原文</button>
+          <button class="btn btn-glass" id="btnDetailOpenFolder">打开本地图片目录</button>
+          <button class="btn btn-glass" id="btnDetailOpenUrl">查看原文</button>
         </div>
       </div>
     </div>
@@ -633,6 +946,103 @@
       <div class="sheet-foot">
         <button class="btn btn-glass" id="btnCancelAccountModal">取消</button>
         <button class="btn btn-primary" id="btnConfirmAccountModal">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 导入单篇爆款 / 手动补材弹窗 ================= -->
+  <div class="modal-backdrop" id="importNoteModalBackdrop" aria-hidden="true">
+    <div class="modal-sheet compact-sheet wide" role="dialog" aria-modal="true">
+      <div class="sheet-head">
+        <h3>导入单篇爆款素材</h3>
+        <button class="modal-close-btn static" id="btnCloseImportModal">×</button>
+      </div>
+      <div class="sheet-body">
+        <div class="segmented-control" id="importModeSegmented" style="margin-bottom:16px;">
+          <div class="segmented-thumb" id="importModeThumb"></div>
+          <button class="seg-btn active" type="button" data-import-mode="url">贴小红书单篇链接</button>
+          <button class="seg-btn" type="button" data-import-mode="manual">手动贴文案与截图</button>
+        </div>
+
+        <div id="panelImportUrl">
+          <div class="form-field">
+            <label>单条小红书笔记链接（支持网页直链或手机 App 复制的 xhslink 分享口令）</label>
+            <textarea id="inputSingleNoteUrl" class="apple-textarea" rows="3" placeholder="直接粘贴，例如：https://www.xiaohongshu.com/explore/... 或手机复制的整段分享文本"></textarea>
+          </div>
+          <p class="settings-hint">抓完后自动下载原图/视频并直达「AI 拆解仿写」工作台；如遇平台验证或链接失效，可随时切到右侧「手动贴文案与截图」。</p>
+        </div>
+
+        <div id="panelImportManual" class="hidden">
+          <div class="form-row-2">
+            <div class="form-field compact">
+              <label>笔记标题</label>
+              <input type="text" id="manualNoteTitle" class="apple-input" placeholder="例如：AI 换背景怎么不假？补光实测" />
+            </div>
+            <div class="form-field compact">
+              <label>来源作者 / 备注（选填）</label>
+              <input type="text" id="manualNoteAuthor" class="apple-input" placeholder="例如：某 AIGC 博主" />
+            </div>
+          </div>
+          <div class="form-row-2">
+            <div class="form-field compact">
+              <label>作品类型</label>
+              <select id="manualNoteType" class="glass-select w-full">
+                <option value="normal">图文笔记</option>
+                <option value="video">视频笔记</option>
+              </select>
+            </div>
+            <div class="form-field compact">
+              <label>原文链接（选填）</label>
+              <input type="text" id="manualNoteUrl" class="apple-input" placeholder="https://www.xiaohongshu.com/explore/..." />
+            </div>
+          </div>
+          <div class="form-field compact">
+            <label>正文内容</label>
+            <textarea id="manualNoteDesc" class="apple-textarea compact" rows="4" placeholder="粘贴笔记正文或要点…"></textarea>
+          </div>
+          <div class="form-field compact">
+            <label>口播字幕 / 补充参考（选填）</label>
+            <textarea id="manualNoteTranscript" class="apple-textarea compact" rows="2" placeholder="如果是视频笔记，可以把字幕或高赞评论观点粘贴在这里…"></textarea>
+          </div>
+          <div class="form-field compact">
+            <label>上传封面/逐页截图（选填，最多 8 张，支持 ChatGPT 看图拆解）</label>
+            <div class="manual-upload-row">
+              <input type="file" id="manualNoteImages" accept="image/*" multiple class="apple-file-input" />
+              <span class="settings-hint" id="manualImagesHint" style="margin:0;">未选择图片</span>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="sheet-foot">
+        <button class="btn btn-glass" id="btnCancelImportModal">取消</button>
+        <button class="btn btn-primary" id="btnConfirmImportNote">抓取并进入 AI 拆解</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= 对标账号 AI 思路复盘弹窗 ================= -->
+  <div class="modal-backdrop" id="accountReviewModalBackdrop" aria-hidden="true">
+    <div class="modal-sheet compact-sheet xl" role="dialog" aria-modal="true">
+      <div class="sheet-head">
+        <div>
+          <h3 id="accountReviewTitle">对标账号思路复盘</h3>
+          <p class="settings-hint" id="accountReviewSub" style="margin:2px 0 0;">汇总已抓取笔记，分析账号定位、内容板块与爆款规律</p>
+        </div>
+        <div class="head-btn-row">
+          <select id="accountReviewProvider" class="glass-select">
+            <option value="auto">跟随默认策略</option>
+            <option value="openai">ChatGPT</option>
+            <option value="deepseek">DeepSeek</option>
+          </select>
+          <button class="btn btn-ai-primary btn-sm" id="btnRunAccountReview">✦ 生成复盘</button>
+          <button class="modal-close-btn static" id="btnCloseAccountReview">×</button>
+        </div>
+      </div>
+      <div class="sheet-body account-review-body" id="accountReviewBody"></div>
+      <div class="sheet-foot">
+        <button class="btn btn-glass" id="btnCopyAccountReview">复制 Markdown</button>
+        <button class="btn btn-soft" id="btnExportAccountReview">导出 .md 文档</button>
+        <button class="btn btn-primary" id="btnDoneAccountReview">关闭</button>
       </div>
     </div>
   </div>

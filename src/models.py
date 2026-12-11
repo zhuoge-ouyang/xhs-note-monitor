@@ -130,12 +130,110 @@ def normalize_daily_times(times: list[str] | Any) -> list[str]:
 
 
 @dataclass
+class AIProviderConfig:
+    """单个 OpenAI 兼容大模型服务商配置（如 DeepSeek / ChatGPT）。"""
+
+    api_key: str = ""
+    base_url: str = ""
+    model: str = ""
+    supports_vision: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: dict[str, Any] | Any,
+        default_base_url: str = "",
+        default_model: str = "",
+        default_supports_vision: bool = False,
+    ) -> AIProviderConfig:
+        raw = data if isinstance(data, dict) else {}
+        raw_vision = raw.get("supports_vision")
+        supports_vision = default_supports_vision if raw_vision is None else bool(raw_vision)
+        return cls(
+            api_key=str(raw.get("api_key") or "").strip(),
+            base_url=str(raw.get("base_url") or default_base_url).strip().rstrip("/"),
+            model=str(raw.get("model") or default_model).strip(),
+            supports_vision=supports_vision,
+        )
+
+
+@dataclass
+class AIConfig:
+    """AI 拆解与仿写大模型协同配置（支持任意模型名、全流程 ChatGPT 或混合协同）。"""
+
+    deepseek: AIProviderConfig = field(
+        default_factory=lambda: AIProviderConfig(
+            api_key="",
+            base_url="https://api.deepseek.com/v1",
+            model="deepseek-chat",
+            supports_vision=False,
+        )
+    )
+    openai: AIProviderConfig = field(
+        default_factory=lambda: AIProviderConfig(
+            api_key="",
+            base_url="https://api.openai.com/v1",
+            model="gpt-6.3",
+            supports_vision=True,
+        )
+    )
+    text_provider: str = "deepseek"  # "deepseek" | "openai"
+    vision_provider: str = "openai"  # "openai" | "deepseek"
+    enable_video_asr: bool = True
+    asr_model: str = "whisper-1"
+    creator_persona: str = ""
+    timeout_sec: int = 90
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "deepseek": self.deepseek.to_dict(),
+            "openai": self.openai.to_dict(),
+            "text_provider": self.text_provider if self.text_provider in ("deepseek", "openai") else "deepseek",
+            "vision_provider": self.vision_provider if self.vision_provider in ("openai", "deepseek") else "openai",
+            "enable_video_asr": bool(self.enable_video_asr),
+            "asr_model": str(self.asr_model or "whisper-1").strip(),
+            "creator_persona": str(self.creator_persona or "").strip(),
+            "timeout_sec": max(20, min(300, int(self.timeout_sec or 90))),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | Any) -> AIConfig:
+        raw = data if isinstance(data, dict) else {}
+        tp = str(raw.get("text_provider") or "deepseek").strip().lower()
+        vp = str(raw.get("vision_provider") or "openai").strip().lower()
+        return cls(
+            deepseek=AIProviderConfig.from_dict(
+                raw.get("deepseek"),
+                default_base_url="https://api.deepseek.com/v1",
+                default_model="deepseek-chat",
+                default_supports_vision=False,
+            ),
+            openai=AIProviderConfig.from_dict(
+                raw.get("openai"),
+                default_base_url="https://api.openai.com/v1",
+                default_model="gpt-6.3",
+                default_supports_vision=True,
+            ),
+            text_provider=tp if tp in ("deepseek", "openai") else "deepseek",
+            vision_provider=vp if vp in ("openai", "deepseek") else "openai",
+            enable_video_asr=bool(raw.get("enable_video_asr", True)),
+            asr_model=str(raw.get("asr_model") or "whisper-1").strip(),
+            creator_persona=str(raw.get("creator_persona") or "").strip(),
+            timeout_sec=max(20, min(300, int(raw.get("timeout_sec", 90) or 90))),
+        )
+
+
+@dataclass
 class AppConfig:
     """全局应用配置。"""
 
     accounts: list[AccountConfig] = field(default_factory=list)
     categories: list[CategoryRule] = field(default_factory=list)
     feishu: FeishuConfig = field(default_factory=FeishuConfig)
+    ai: AIConfig = field(default_factory=AIConfig)
     window_hours: int = 24
     schedule_enabled: bool = True
     schedule_mode: str = "interval"  # "interval" | "daily_times"
@@ -154,6 +252,7 @@ class AppConfig:
             "accounts": [a.to_dict() for a in self.accounts],
             "categories": [c.to_dict() for c in self.categories],
             "feishu": self.feishu.to_dict(),
+            "ai": self.ai.to_dict(),
             "window_hours": int(self.window_hours),
             "schedule_enabled": bool(self.schedule_enabled),
             "schedule_mode": self.schedule_mode if self.schedule_mode in ("interval", "daily_times") else "interval",
@@ -177,6 +276,7 @@ class AppConfig:
             accounts=[AccountConfig.from_dict(a) for a in data.get("accounts", [])],
             categories=[CategoryRule.from_dict(c) for c in data.get("categories", [])],
             feishu=FeishuConfig.from_dict(data.get("feishu", {})),
+            ai=AIConfig.from_dict(data.get("ai", {})),
             window_hours=max(1, int(data.get("window_hours", 24))),
             schedule_enabled=bool(data.get("schedule_enabled", True)),
             schedule_mode=mode,
@@ -224,6 +324,10 @@ class NoteRecord:
     folder_rel_path: str = ""
     is_pinned: bool = False
     ip_location: str = ""
+    is_starred: bool = False
+    is_read: bool = False
+    source_mode: str = "account"  # "account" | "single_url" | "manual"
+    manual_transcript: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -259,6 +363,10 @@ class NoteRecord:
             folder_rel_path=str(data.get("folder_rel_path", "")),
             is_pinned=bool(data.get("is_pinned", False)),
             ip_location=str(data.get("ip_location", "")),
+            is_starred=bool(data.get("is_starred", False)),
+            is_read=bool(data.get("is_read", False)),
+            source_mode=str(data.get("source_mode") or "account"),
+            manual_transcript=str(data.get("manual_transcript") or ""),
         )
 
 

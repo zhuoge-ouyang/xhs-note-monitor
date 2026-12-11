@@ -11,17 +11,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from .ai_service import AIContentService
 from .classifier import classify_note, summarize_account_topics
 from .config_manager import ConfigManager, extract_user_id_from_url
 from .crawler import XiaohongshuCrawler, detect_system_browser
-from .models import AccountConfig, AppConfig, CrawlRunResult, pick_avatar_color
+from .models import AIConfig, AIProviderConfig, AccountConfig, AppConfig, CrawlRunResult, pick_avatar_color
 from .notifier import FeishuNotifier
-from .paths import APP_DIR, LOG_FILE, OUTPUT_DIR, ensure_runtime_dirs
+from .paths import AI_EXPORTS_DIR, APP_DIR, APP_NAME, LOG_FILE, OUTPUT_DIR, ensure_runtime_dirs
 from .scheduler import CrawlScheduler
-from .storage import NoteStorage
+from .storage import AIWorkspaceStorage, NoteStorage, parse_count_value
 
 AUTOSTART_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-AUTOSTART_VALUE_NAME = "XHSNoteMonitor"
+AUTOSTART_VALUE_NAME = "AIGCStudioDesktop"
+LEGACY_AUTOSTART_VALUE_NAME = "XHSNoteMonitor"
 
 
 class DesktopAPI:
@@ -32,6 +34,7 @@ class DesktopAPI:
         self.config_manager = ConfigManager()
         self.config: AppConfig = self.config_manager.load()
         self.storage = NoteStorage()
+        self.ai_storage = AIWorkspaceStorage()
         self._state_lock = threading.RLock()
         self._logs: deque[dict[str, str]] = deque(maxlen=160)
         self._data_version = 1
@@ -44,6 +47,7 @@ class DesktopAPI:
         self._last_feishu_preview: Optional[dict[str, Any]] = None
 
         self.crawler = XiaohongshuCrawler(self.storage, log_cb=self._append_log)
+        self.ai_service = AIContentService(log_cb=self._append_log)
         self._login_status: dict[str, Any] = self.crawler.check_login_status(
             browser_executable=self.config.browser_executable, quick_only=True
         )
@@ -109,11 +113,14 @@ class DesktopAPI:
         with self._state_lock:
             active_id = self._resolve_active_account()
             return {
+                "app_name": APP_NAME,
                 "config": self.config.to_dict(),
                 "active_account_id": active_id,
                 "stats": self.storage.get_stats(account_id=active_id),
                 "notes": [n.to_dict() for n in self.storage.list_notes(account_id=active_id)],
                 "all_notes_count": self.storage.get_stats(account_id="ALL")["global_total_notes"],
+                "ai_note_summary": self.ai_storage.list_note_summary(),
+                "account_reviews": self.ai_storage.list_account_reviews(),
                 "live": self.get_live_state(),
                 "autostart": self.get_autostart_status(),
                 "browser_detected": detect_system_browser(self.config.browser_executable) or "",
@@ -157,10 +164,15 @@ class DesktopAPI:
             account_id=acc_id,
             query=str(f.get("query") or ""),
             hours=int(f.get("hours") or 0),
+            sort_by=str(f.get("sort_by") or "newest"),
+            starred_only=bool(f.get("starred_only", False)),
+            unread_only=bool(f.get("unread_only", False)),
+            note_type=str(f.get("note_type") or ""),
         )
         return {
             "notes": [n.to_dict() for n in notes],
             "stats": self.storage.get_stats(account_id=acc_id),
+            "ai_note_summary": self.ai_storage.list_note_summary(),
         }
 
     # ---------- 登录态管理 ----------
@@ -508,6 +520,264 @@ class DesktopAPI:
             "payload": payload,
         }
 
+    # ---------- 笔记轻标记、单篇链接直投 & 手动补材 ----------
+
+    def toggle_note_star(self, note_id: str, starred: bool) -> dict[str, Any]:
+        rec = self.storage.update_note_meta(str(note_id or ""), is_starred=bool(starred))
+        if not rec:
+            return {"ok": False, "message": "未找到该篇笔记。"}
+        self._bump_version()
+        return {"ok": True, "note": rec.to_dict()}
+
+    def mark_note_read(self, note_id: str, is_read: bool = True) -> dict[str, Any]:
+        rec = self.storage.update_note_meta(str(note_id or ""), is_read=bool(is_read))
+        if not rec:
+            return {"ok": False, "message": "未找到该篇笔记。"}
+        return {"ok": True, "note": rec.to_dict()}
+
+    def update_note_transcript(self, note_id: str, transcript: str) -> dict[str, Any]:
+        rec = self.storage.update_note_meta(str(note_id or ""), manual_transcript=str(transcript or ""))
+        if not rec:
+            return {"ok": False, "message": "未找到该篇笔记。"}
+        self._append_log("info", f"已保存笔记「{rec.title or rec.note_id}」的口播/补充文字稿。")
+        return {"ok": True, "note": rec.to_dict(), "message": "口播/补充文字稿已保存"}
+
+    def import_single_note_url(self, raw_input: str) -> dict[str, Any]:
+        """直接抓取单条小红书笔记链接并归档，便于立刻进入 AI 拆解与仿写。"""
+        with self._state_lock:
+            if self._is_crawling or self._is_logging_in:
+                return {"ok": False, "message": "浏览器正忙，请等待当前任务结束后再导入单篇链接。"}
+            self._is_crawling = True
+            self._progress = {"stage": "single_note", "current": 0, "total": 1, "detail": "正在抓取单篇爆款笔记…"}
+        try:
+            res = self.crawler.crawl_single_note_url(str(raw_input or ""), self.config)
+            if res.get("login_expired"):
+                with self._state_lock:
+                    self._login_status = {
+                        "logged_in": False,
+                        "nickname": "",
+                        "message": res.get("message", "小红书登录态已过期"),
+                    }
+            if res.get("ok"):
+                self._bump_version()
+            return res
+        finally:
+            with self._state_lock:
+                self._is_crawling = False
+                self._progress = {"stage": "idle", "current": 0, "total": 0, "detail": "待命中"}
+
+    def create_manual_note(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """手动粘贴标题、正文、原文链接、口播字幕与本地截图，直接生成标准素材进入 AI 拆解。"""
+        data = payload if isinstance(payload, dict) else {}
+        title = str(data.get("title") or "").strip()
+        desc = str(data.get("desc") or "").strip()
+        transcript = str(data.get("manual_transcript") or "").strip()
+        images = data.get("images_data_urls") if isinstance(data.get("images_data_urls"), list) else []
+        if not title and not desc and not transcript and not images:
+            return {"ok": False, "message": "请至少填写标题、正文、口播文字稿或上传 1 张图片。"}
+
+        tags_raw = str(data.get("tags") or "")
+        tags = [t.strip().lstrip("#") for t in tags_raw.replace("，", ",").replace(" ", ",").split(",") if t.strip()]
+        cls_res = classify_note(
+            title=title,
+            desc=desc or transcript,
+            tags=tags,
+            note_type=str(data.get("note_type") or "normal"),
+            rules=self.config.categories,
+            auto_smart=self.config.auto_smart_classify,
+        )
+        rec = self.storage.save_manual_note(
+            title=title,
+            desc=desc,
+            note_url=str(data.get("note_url") or ""),
+            author_name=str(data.get("author_name") or "手动素材"),
+            note_type=str(data.get("note_type") or "normal"),
+            category=cls_res.category or "手动素材",
+            category_color=cls_res.color or "#AF52DE",
+            tags=tags,
+            liked_count=str(data.get("liked_count") or "0"),
+            collected_count=str(data.get("collected_count") or "0"),
+            manual_transcript=transcript,
+            images_data_urls=images,
+        )
+        self._append_log("success", f"已创建手动素材：「{rec.title}」（含 {len(rec.local_images)} 张图）")
+        self._bump_version()
+        return {"ok": True, "note": rec.to_dict(), "message": f"已导入素材「{rec.title}」，可直接开始 AI 拆解"}
+
+    # ---------- DeepSeek + ChatGPT AI 拆解、仿写与账号复盘 ----------
+
+    def save_ai_settings(self, ai_payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            self.config.ai = AIConfig.from_dict(ai_payload)
+            self.config_manager.save(self.config)
+            self._append_log("success", "大模型 API 配置已保存并立即生效。")
+            self._bump_version()
+            return {"ok": True, "message": "AI 模型设置已保存", "ai": self.config.ai.to_dict()}
+        except Exception as exc:
+            return {"ok": False, "message": f"保存 AI 设置失败：{exc}"}
+
+    def test_ai_connection(self, provider_key: str, provider_payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+        pkey = str(provider_key or "deepseek").strip().lower()
+        if pkey not in ("deepseek", "openai"):
+            return {"ok": False, "message": "不支持的服务商类型。"}
+        default_url = "https://api.deepseek.com/v1" if pkey == "deepseek" else "https://api.openai.com/v1"
+        default_model = "deepseek-chat" if pkey == "deepseek" else "gpt-6.3"
+        default_vision = pkey == "openai"
+        if isinstance(provider_payload, dict) and provider_payload:
+            pcfg = AIProviderConfig.from_dict(
+                provider_payload,
+                default_base_url=default_url,
+                default_model=default_model,
+                default_supports_vision=default_vision,
+            )
+        else:
+            pcfg = self.config.ai.deepseek if pkey == "deepseek" else self.config.ai.openai
+        res = self.ai_service.test_connection(pkey, pcfg)
+        self._append_log("success" if res.get("ok") else "warn", res.get("message", ""))
+        return res
+
+    def get_note_workspace(self, note_id: str) -> dict[str, Any]:
+        nid = str(note_id or "").strip()
+        note = self.storage.get_note(nid)
+        ws = self.ai_storage.get_note_workspace(nid)
+        return {
+            "ok": bool(note),
+            "note": note.to_dict() if note else None,
+            "workspace": ws,
+        }
+
+    def deconstruct_note(self, payload: dict[str, Any]) -> dict[str, Any]:
+        data = payload if isinstance(payload, dict) else {}
+        note_id = str(data.get("note_id") or "").strip()
+        note = self.storage.get_note(note_id)
+        if not note:
+            return {"ok": False, "message": "未找到该篇笔记，请刷新后重试。"}
+
+        # 若用户在拆解框顺手补充了口播/文字稿，先落盘保存
+        if "manual_transcript" in data:
+            note = self.storage.update_note_meta(note_id, manual_transcript=str(data.get("manual_transcript") or "")) or note
+
+        video_frames = data.get("video_frames") if isinstance(data.get("video_frames"), list) else []
+        extra_context = str(data.get("extra_context") or "").strip()
+        provider = str(data.get("provider") or "auto").strip().lower()
+        model_override = str(data.get("model") or "").strip()
+
+        try:
+            result, new_transcript = self.ai_service.deconstruct_note(
+                note,
+                OUTPUT_DIR,
+                self.config.ai,
+                video_frames=video_frames,
+                extra_context=extra_context,
+                provider=provider,
+                model_override=model_override,
+            )
+            if new_transcript:
+                note = self.storage.update_note_meta(note_id, manual_transcript=new_transcript) or note
+            ws = self.ai_storage.save_deconstruction(note_id, result)
+            self._bump_version()
+            return {
+                "ok": True,
+                "note": note.to_dict(),
+                "workspace": ws,
+                "deconstruction": result,
+                "ai_note_summary": self.ai_storage.list_note_summary(),
+                "message": f"已完成拆解（{result.get('provider_label')}）",
+            }
+        except Exception as exc:
+            self._append_log("error", f"AI 拆解失败：{exc}")
+            return {"ok": False, "message": str(exc)}
+
+    def generate_rewrite(self, payload: dict[str, Any]) -> dict[str, Any]:
+        data = payload if isinstance(payload, dict) else {}
+        note_id = str(data.get("note_id") or "").strip()
+        note = self.storage.get_note(note_id)
+        if not note:
+            return {"ok": False, "message": "未找到该篇笔记，请刷新后重试。"}
+
+        ws_prev = self.ai_storage.get_note_workspace(note_id)
+        deconstruction = ws_prev.get("deconstruction") if isinstance(ws_prev, dict) else None
+
+        try:
+            rewrite_item = self.ai_service.generate_rewrite(
+                note,
+                deconstruction,
+                self.config.ai,
+                angle_title=str(data.get("angle_title") or "").strip(),
+                angle_desc=str(data.get("angle_desc") or "").strip(),
+                user_idea=str(data.get("user_idea") or "").strip(),
+                output_format=str(data.get("output_format") or "auto").strip().lower(),
+                provider=str(data.get("provider") or "auto").strip().lower(),
+                model_override=str(data.get("model") or "").strip(),
+            )
+            ws = self.ai_storage.append_rewrite(note_id, rewrite_item)
+            self._bump_version()
+            return {
+                "ok": True,
+                "workspace": ws,
+                "rewrite": rewrite_item,
+                "ai_note_summary": self.ai_storage.list_note_summary(),
+                "message": f"原创仿写框架已生成（{rewrite_item.get('provider_label')}）",
+            }
+        except Exception as exc:
+            self._append_log("error", f"AI 仿写生成失败：{exc}")
+            return {"ok": False, "message": str(exc)}
+
+    def review_account(self, account_id: str, provider: str = "auto", model: str = "") -> dict[str, Any]:
+        acc_id = str(account_id or "").strip()
+        acc = next((a for a in self.config.accounts if a.id == acc_id), None)
+        if not acc:
+            return {"ok": False, "message": "未找到该对标账号。"}
+        notes = self.storage.list_notes(account_id=acc.id)
+        if not notes:
+            return {"ok": False, "message": f"账号「{acc.name}」还没有已抓取的笔记，请先点击抓取几篇笔记后再复盘。"}
+
+        # 精选高赞 + 最新混合样本（最多 25 篇），兼顾爆款和近期动向
+        top_liked = sorted(notes, key=lambda r: parse_count_value(r.liked_count), reverse=True)[:15]
+        seen = {n.note_id for n in top_liked}
+        recent_extra = [n for n in notes if n.note_id not in seen][:10]
+        sample = top_liked + recent_extra
+
+        try:
+            review = self.ai_service.review_account(
+                acc,
+                sample,
+                self.config.ai,
+                provider=str(provider or "auto").strip().lower(),
+                model_override=str(model or "").strip(),
+            )
+            saved = self.ai_storage.save_account_review(acc.id, review)
+            self._bump_version()
+            return {
+                "ok": True,
+                "review": saved,
+                "account_reviews": self.ai_storage.list_account_reviews(),
+                "message": f"已完成「{acc.name}」的整体内容思路复盘",
+            }
+        except Exception as exc:
+            self._append_log("error", f"对标账号复盘失败：{exc}")
+            return {"ok": False, "message": str(exc)}
+
+    def get_account_review(self, account_id: str) -> dict[str, Any]:
+        return {"ok": True, "review": self.ai_storage.get_account_review(str(account_id or "").strip())}
+
+    def export_ai_markdown(self, title: str, content: str, prefix: str = "AI方案", open_folder: bool = True) -> dict[str, Any]:
+        if not str(content or "").strip():
+            return {"ok": False, "message": "没有可导出的内容。"}
+        target = self.ai_storage.export_markdown(str(title or "未命名"), str(content), prefix=str(prefix or "AI方案"))
+        self._append_log("success", f"已导出方案文档：{target.name}")
+        if open_folder and target.parent.exists():
+            try:
+                os.startfile(str(target.resolve()))
+            except OSError:
+                pass
+        return {"ok": True, "path": str(target), "filename": target.name, "message": f"已导出：{target.name}"}
+
+    def open_ai_exports_dir(self) -> dict[str, Any]:
+        AI_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(AI_EXPORTS_DIR.resolve()))
+        return {"ok": True}
+
     # ---------- 本机文件与系统集成 ----------
 
     def open_output_dir(self) -> dict[str, Any]:
@@ -551,8 +821,14 @@ class DesktopAPI:
             import winreg
 
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_KEY, 0, winreg.KEY_READ) as key:
-                val, _ = winreg.QueryValueEx(key, AUTOSTART_VALUE_NAME)
-                return bool(val)
+                for key_name in (AUTOSTART_VALUE_NAME, LEGACY_AUTOSTART_VALUE_NAME):
+                    try:
+                        val, _ = winreg.QueryValueEx(key, key_name)
+                        if val:
+                            return True
+                    except FileNotFoundError:
+                        continue
+                return False
         except OSError:
             return False
 
@@ -563,6 +839,11 @@ class DesktopAPI:
             import winreg
 
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_KEY, 0, winreg.KEY_SET_VALUE) as key:
+                # 清理历史遗留启动项，避免重复拉起
+                try:
+                    winreg.DeleteValue(key, LEGACY_AUTOSTART_VALUE_NAME)
+                except FileNotFoundError:
+                    pass
                 if enabled:
                     if getattr(sys, "frozen", False):
                         cmd = f'"{Path(sys.executable).resolve()}"'

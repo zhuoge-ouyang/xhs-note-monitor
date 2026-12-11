@@ -406,6 +406,160 @@ class TestCoreWorkflow(unittest.TestCase):
             cdn.shutdown()
             cdn.server_close()
 
+    def test_aigc_studio_models_storage_and_ai_routing(self) -> None:
+        from src.ai_service import AIContentService, _extract_json_block
+        from src.crawler import extract_note_url_info
+        from src.models import AIConfig, AIProviderConfig
+        from src.paths import ASSETS_DIR
+        from src.storage import AIWorkspaceStorage, parse_count_value
+
+        # 1) 热度解析与单篇链接提取
+        self.assertEqual(parse_count_value("1.2万"), 12000)
+        self.assertEqual(parse_count_value("3.5k"), 3500)
+        self.assertEqual(parse_count_value("128"), 128)
+
+        u1, nid1, tok1 = extract_note_url_info(
+            "【AI换背景光影实测】复制打开小红书 https://www.xiaohongshu.com/explore/67a1b2c3d4e5f6a7b8c9d0e1?xsec_token=ABC_123&xsec_source=pc"
+        )
+        self.assertEqual(nid1, "67a1b2c3d4e5f6a7b8c9d0e1")
+        self.assertEqual(tok1, "ABC_123")
+        self.assertTrue(u1.startswith("https://www.xiaohongshu.com/explore/"))
+
+        u2, nid2, _ = extract_note_url_info("快看这条爆款 http://xhslink.com/a/xyz123！")
+        self.assertEqual(u2, "http://xhslink.com/a/xyz123")
+        self.assertEqual(nid2, "")
+
+        # 2) AI 协同路由（混合协同 / 全流程 ChatGPT + 自定义模型 / DeepSeek 可选多模态开关 / 零冗余提示）
+        svc = AIContentService()
+        cfg_both = AIConfig(
+            deepseek=AIProviderConfig(
+                api_key="ds-test",
+                base_url="https://api.deepseek.com/v1",
+                model="deepseek-chat",
+                supports_vision=False,
+            ),
+            openai=AIProviderConfig(
+                api_key="oa-test",
+                base_url="https://api.openai.com/v1",
+                model="gpt-6.3",
+                supports_vision=True,
+            ),
+        )
+        pk_text, cfg_t, vis_text, notices_t = svc._select_provider(cfg_both, need_vision=False, requested="auto")
+        self.assertEqual(pk_text, "deepseek")
+        self.assertEqual(cfg_t.model, "deepseek-chat")
+        self.assertFalse(vis_text)
+        self.assertEqual(notices_t, [])
+
+        pk_vis, cfg_v, vis_ok, notices_v = svc._select_provider(cfg_both, need_vision=True, requested="auto")
+        self.assertEqual(pk_vis, "openai")
+        self.assertEqual(cfg_v.model, "gpt-6.3")
+        self.assertTrue(vis_ok)
+        self.assertEqual(notices_v, [])
+
+        # 全流程 ChatGPT + 临时覆盖任意新模型名
+        cfg_oa_all = AIConfig(
+            openai=AIProviderConfig(api_key="oa-test", model="gpt-6.3", supports_vision=True),
+            text_provider="openai",
+            vision_provider="openai",
+        )
+        pk_all, cfg_all, vis_all, notices_all = svc._select_provider(
+            cfg_oa_all, need_vision=False, requested="auto", model_override="gpt-6.3-pro"
+        )
+        self.assertEqual(pk_all, "openai")
+        self.assertEqual(cfg_all.model, "gpt-6.3-pro")
+        self.assertFalse(vis_all)
+        self.assertEqual(notices_all, [])
+
+        # 单配 DeepSeek 默认纯文不产生冗余提示；开启 supports_vision 后放行识图
+        cfg_ds_only = AIConfig(
+            deepseek=AIProviderConfig(api_key="ds-test", model="deepseek-chat", supports_vision=False),
+            openai=AIProviderConfig(api_key=""),
+        )
+        pk_fb, _, vis_fb, notices_fb = svc._select_provider(cfg_ds_only, need_vision=True, requested="deepseek")
+        self.assertEqual(pk_fb, "deepseek")
+        self.assertFalse(vis_fb)
+        self.assertEqual(notices_fb, [])
+
+        cfg_ds_vis = AIConfig(
+            deepseek=AIProviderConfig(api_key="ds-test", model="deepseek-vl2", supports_vision=True),
+            openai=AIProviderConfig(api_key=""),
+        )
+        pk_dv, cfg_dv, vis_dv, notices_dv = svc._select_provider(cfg_ds_vis, need_vision=True, requested="deepseek")
+        self.assertEqual(pk_dv, "deepseek")
+        self.assertEqual(cfg_dv.model, "deepseek-vl2")
+        self.assertTrue(vis_dv)
+        self.assertEqual(notices_dv, [])
+
+        # 3) JSON 代码块提取容错
+        parsed = _extract_json_block('说明文字\n```json\n{"one_liner": "测试拆解", "angles": []}\n```')
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["one_liner"], "测试拆解")
+
+        # 4) 手动导入笔记、星标/排序、AI 拆解/仿写持久化与静态图标路由
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            out_dir = root / "output"
+            ui_dir = root / "ui"
+            av_dir = root / "avatars"
+            ui_dir.mkdir()
+            av_dir.mkdir()
+            (ui_dir / "index.html").write_text("<html></html>", encoding="utf-8")
+
+            storage = NoteStorage(
+                output_dir=out_dir,
+                index_file=root / "notes_index.json",
+                excel_file=out_dir / "台账.xlsx",
+            )
+            fake_png_b64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII="
+            n_low = storage.save_manual_note(
+                title="低赞测试",
+                desc="普通文案",
+                liked_count="25",
+                collected_count="10",
+                images_data_urls=[fake_png_b64],
+            )
+            n_high = storage.save_manual_note(
+                title="爆款AI换背景",
+                desc="超详细补光与接触阴影实测",
+                liked_count="1.5万",
+                collected_count="6800",
+                manual_transcript="大家好今天实测 AI 换背景",
+            )
+            self.assertEqual(len(n_low.local_images), 1)
+            storage.update_note_meta(n_high.note_id, is_starred=True, is_read=True)
+
+            by_liked = storage.list_notes(sort_by="liked")
+            self.assertEqual(by_liked[0].note_id, n_high.note_id)
+            starred = storage.list_notes(starred_only=True)
+            self.assertEqual([x.note_id for x in starred], [n_high.note_id])
+
+            ws_store = AIWorkspaceStorage(
+                workspace_file=root / "ai_workspace.json",
+                exports_dir=out_dir / "AI拆解与仿写",
+            )
+            ws_store.save_deconstruction(n_high.note_id, {"one_liner": "教换背景补光", "provider_label": "ChatGPT", "markdown": "# 拆解"})
+            ws_store.append_rewrite(n_high.note_id, {"angle_title": "女装实测", "markdown": "# 仿写"})
+            ws_store.save_account_review("acc_1", {"account_name": "测试号", "positioning": "AIGC干货"})
+
+            reloaded = AIWorkspaceStorage(workspace_file=root / "ai_workspace.json", exports_dir=out_dir / "AI拆解与仿写")
+            self.assertEqual(reloaded.get_note_workspace(n_high.note_id)["deconstruction"]["one_liner"], "教换背景补光")
+            self.assertEqual(len(reloaded.get_note_workspace(n_high.note_id)["rewrites"]), 1)
+            self.assertEqual(reloaded.get_account_review("acc_1")["positioning"], "AIGC干货")
+            exported = reloaded.export_markdown("女装实测", "# 仿写正文", prefix="原创仿写")
+            self.assertTrue(exported.is_file())
+
+            server = LocalAssetServer(ui_dir=ui_dir, output_dir=out_dir, avatars_dir=av_dir, assets_dir=ASSETS_DIR)
+            base = server.start()
+            try:
+                with urlopen(f"{base}/assets/app.png") as r_png:
+                    self.assertEqual(r_png.status, 200)
+                    self.assertEqual(r_png.headers.get("Content-Type"), "image/png")
+                    self.assertGreater(len(r_png.read()), 1000)
+            finally:
+                server.stop()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

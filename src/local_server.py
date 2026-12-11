@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import unquote, urlparse
 
-from .paths import AVATARS_DIR, OUTPUT_DIR, UI_DIR
+from .paths import ASSETS_DIR, AVATARS_DIR, OUTPUT_DIR, UI_DIR
 
 RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
 STREAM_CHUNK_SIZE = 65536
@@ -54,10 +54,12 @@ class LocalAssetServer:
         ui_dir: Path = UI_DIR,
         output_dir: Path = OUTPUT_DIR,
         avatars_dir: Path = AVATARS_DIR,
+        assets_dir: Path = ASSETS_DIR,
     ) -> None:
         self.ui_dir = ui_dir.resolve()
         self.output_dir = output_dir.resolve()
         self.avatars_dir = avatars_dir.resolve()
+        self.assets_dir = assets_dir.resolve()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.port: int = 0
@@ -70,6 +72,7 @@ class LocalAssetServer:
         ui_root = self.ui_dir
         out_root = self.output_dir
         avatar_root = self.avatars_dir
+        assets_root = self.assets_dir
 
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: object) -> None:
@@ -90,6 +93,7 @@ class LocalAssetServer:
                     ".jpg": "image/jpeg",
                     ".jpeg": "image/jpeg",
                     ".png": "image/png",
+                    ".ico": "image/x-icon",
                     ".gif": "image/gif",
                     ".svg": "image/svg+xml",
                 }
@@ -167,6 +171,9 @@ class LocalAssetServer:
                     return
                 if path.startswith("/avatar/"):
                     self._serve_file(avatar_root, path[len("/avatar/"):], send_body=send_body)
+                    return
+                if path.startswith("/assets/"):
+                    self._serve_file(assets_root, path[len("/assets/"):], send_body=send_body)
                     return
                 if path == "/":
                     self._serve_file(ui_root, "index.html", send_body=send_body)

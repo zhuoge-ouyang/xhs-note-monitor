@@ -39,7 +39,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="小红书动态监控",
+    name="AIGC创作台",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -53,4 +53,5 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon="assets/app.ico",
+    version="file_version_info.txt",
 )

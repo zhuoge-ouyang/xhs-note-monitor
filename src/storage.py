@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
 import re
 import threading
+import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -17,10 +19,37 @@ from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from .models import NoteRecord
-from .paths import EXCEL_FILE, INDEX_FILE, OUTPUT_DIR, ensure_runtime_dirs
+from .paths import (
+    AI_EXPORTS_DIR,
+    AI_WORKSPACE_FILE,
+    EXCEL_FILE,
+    INDEX_FILE,
+    OUTPUT_DIR,
+    ensure_runtime_dirs,
+)
 
 INVALID_FS_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
 WHITESPACE_RE = re.compile(r"\s+")
+COUNT_RE = re.compile(r"([0-9]+(?:\.[0-9]+)?)\s*([万wWkK千+]*)")
+
+
+def parse_count_value(raw: Any) -> int:
+    """将小红书互动展示字符串（如 '1.2万'、'3.5k'、'128'）解析为可排序整数。"""
+    if isinstance(raw, (int, float)):
+        return max(0, int(raw))
+    text = str(raw or "").strip().replace(",", "")
+    if not text:
+        return 0
+    m = COUNT_RE.search(text)
+    if not m:
+        return 0
+    num = float(m.group(1))
+    unit = (m.group(2) or "").lower()
+    if "万" in unit or "w" in unit:
+        num *= 10000
+    elif "千" in unit or "k" in unit:
+        num *= 1000
+    return max(0, int(round(num)))
 
 
 def sanitize_filename(name: str, max_len: int = 48, fallback: str = "无标题") -> str:
@@ -110,6 +139,113 @@ class NoteStorage:
         with self._lock:
             return note_id in self._records
 
+    def get_note(self, note_id: str) -> Optional[NoteRecord]:
+        with self._lock:
+            return self._records.get(note_id)
+
+    def update_note_meta(
+        self,
+        note_id: str,
+        *,
+        is_starred: Optional[bool] = None,
+        is_read: Optional[bool] = None,
+        manual_transcript: Optional[str] = None,
+    ) -> Optional[NoteRecord]:
+        """更新笔记收藏、已读状态或手工补充口播/文字稿。"""
+        with self._lock:
+            rec = self._records.get(note_id)
+            if not rec:
+                return None
+            if is_starred is not None:
+                rec.is_starred = bool(is_starred)
+            if is_read is not None:
+                rec.is_read = bool(is_read)
+            if manual_transcript is not None:
+                rec.manual_transcript = str(manual_transcript).strip()
+            self._save_index()
+            if rec.folder_rel_path:
+                folder = self.output_dir / rec.folder_rel_path
+                if folder.exists():
+                    try:
+                        self._write_note_files(folder, rec)
+                    except OSError:
+                        pass
+            return rec
+
+    def save_manual_note(
+        self,
+        *,
+        title: str,
+        desc: str,
+        note_url: str = "",
+        author_name: str = "手动导入",
+        note_type: str = "normal",
+        category: str = "手动素材",
+        category_color: str = "#AF52DE",
+        tags: Optional[list[str]] = None,
+        liked_count: str = "0",
+        collected_count: str = "0",
+        manual_transcript: str = "",
+        images_data_urls: Optional[list[str]] = None,
+    ) -> NoteRecord:
+        """创建一条手动补材笔记（用于快速贴文案/截图直接进入 AI 拆解与仿写）。"""
+        now = datetime.now()
+        note_id = f"manual_{now.strftime('%Y%m%d%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        clean_title = (title or "").strip() or (desc or "").strip().splitlines()[0][:36] if (title or desc) else "未命名手动素材"
+        record = NoteRecord(
+            note_id=note_id,
+            account_id="manual_imports",
+            account_name=(author_name or "").strip() or "手动导入",
+            title=clean_title,
+            desc=(desc or "").strip(),
+            note_type="video" if note_type == "video" else "normal",
+            publish_time=now.strftime("%Y-%m-%d %H:%M:%S"),
+            publish_timestamp_ms=int(now.timestamp() * 1000),
+            publish_date=now.strftime("%Y-%m-%d"),
+            captured_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+            category=category or "手动素材",
+            category_color=category_color or "#AF52DE",
+            classify_source="manual",
+            matched_keywords=[],
+            tags=[str(t).strip().lstrip("#") for t in (tags or []) if str(t).strip()],
+            liked_count=str(liked_count or "0").strip() or "0",
+            collected_count=str(collected_count or "0").strip() or "0",
+            comment_count="0",
+            share_count="0",
+            note_url=(note_url or "").strip(),
+            source_mode="manual",
+            manual_transcript=(manual_transcript or "").strip(),
+        )
+        folder = self.build_note_folder(record)
+        record.folder_rel_path = folder.relative_to(self.output_dir).as_posix()
+
+        local_imgs: list[str] = []
+        for idx, data_url in enumerate(images_data_urls or [], start=1):
+            if not isinstance(data_url, str) or "base64," not in data_url:
+                continue
+            try:
+                header, b64_body = data_url.split("base64,", 1)
+                ext = ".png"
+                if "image/jpeg" in header or "image/jpg" in header:
+                    ext = ".jpg"
+                elif "image/webp" in header:
+                    ext = ".webp"
+                raw_bytes = base64.b64decode(b64_body)
+                if not raw_bytes:
+                    continue
+                target = folder / f"{idx:02d}{ext}"
+                target.write_bytes(raw_bytes)
+                local_imgs.append(target.relative_to(self.output_dir).as_posix())
+            except Exception:
+                continue
+        record.local_images = local_imgs
+        self._write_note_files(folder, record)
+        with self._lock:
+            self._records[record.note_id] = record
+            self._save_index()
+        self.export_excel()
+        return record
+
     def _has_local_video_file(self, record: NoteRecord) -> bool:
         if not record.local_video:
             return False
@@ -142,6 +278,10 @@ class NoteStorage:
         account_id: str = "",
         query: str = "",
         hours: int = 0,
+        sort_by: str = "newest",
+        starred_only: bool = False,
+        unread_only: bool = False,
+        note_type: str = "",
     ) -> list[NoteRecord]:
         with self._lock:
             items = list(self._records.values())
@@ -151,6 +291,12 @@ class NoteStorage:
             items = [r for r in items if r.publish_date == date]
         if account_id and account_id not in ("全部", "ALL"):
             items = [r for r in items if r.account_id == account_id]
+        if starred_only:
+            items = [r for r in items if r.is_starred]
+        if unread_only:
+            items = [r for r in items if not r.is_read]
+        if note_type in ("normal", "video"):
+            items = [r for r in items if r.note_type == note_type]
         if hours and hours > 0:
             cutoff_ms = int((datetime.now() - timedelta(hours=hours)).timestamp() * 1000)
             items = [r for r in items if r.publish_timestamp_ms >= cutoff_ms]
@@ -162,9 +308,21 @@ class NoteStorage:
                 if q in r.title.lower()
                 or q in r.desc.lower()
                 or q in r.category.lower()
+                or q in r.account_name.lower()
                 or any(q in t.lower() for t in r.tags)
             ]
-        items.sort(key=lambda r: (r.publish_timestamp_ms, r.captured_at), reverse=True)
+        if sort_by == "liked":
+            items.sort(
+                key=lambda r: (parse_count_value(r.liked_count), parse_count_value(r.collected_count), r.publish_timestamp_ms),
+                reverse=True,
+            )
+        elif sort_by == "collected":
+            items.sort(
+                key=lambda r: (parse_count_value(r.collected_count), parse_count_value(r.liked_count), r.publish_timestamp_ms),
+                reverse=True,
+            )
+        else:
+            items.sort(key=lambda r: (r.publish_timestamp_ms, r.captured_at), reverse=True)
         return items
 
     def get_stats(self, account_id: str = "") -> dict[str, Any]:
@@ -640,3 +798,133 @@ class NoteStorage:
             # 文件正被 Excel 占用时保留临时副本并留痕
             pass
         return self.excel_file
+
+
+class AIWorkspaceStorage:
+    """线程安全管理 AI 单篇拆解报告、仿写方案与对标账号整体思路复盘的本地存档。"""
+
+    def __init__(
+        self,
+        workspace_file: Optional[Path] = None,
+        exports_dir: Optional[Path] = None,
+    ) -> None:
+        ensure_runtime_dirs()
+        self.workspace_file = workspace_file or AI_WORKSPACE_FILE
+        self.exports_dir = exports_dir or AI_EXPORTS_DIR
+        self.workspace_file.parent.mkdir(parents=True, exist_ok=True)
+        self.exports_dir.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._data: dict[str, Any] = {
+            "note_workspaces": {},
+            "account_reviews": {},
+        }
+        self._load()
+
+    def _load(self) -> None:
+        with self._lock:
+            if not self.workspace_file.exists():
+                return
+            try:
+                raw = json.loads(self.workspace_file.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._data["note_workspaces"] = (
+                        raw.get("note_workspaces") if isinstance(raw.get("note_workspaces"), dict) else {}
+                    )
+                    self._data["account_reviews"] = (
+                        raw.get("account_reviews") if isinstance(raw.get("account_reviews"), dict) else {}
+                    )
+            except Exception:
+                pass
+
+    def _save(self) -> None:
+        with self._lock:
+            payload = {
+                "updated_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "note_workspaces": self._data["note_workspaces"],
+                "account_reviews": self._data["account_reviews"],
+            }
+            self.workspace_file.write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+
+    def get_note_workspace(self, note_id: str) -> dict[str, Any]:
+        with self._lock:
+            entry = self._data["note_workspaces"].get(note_id)
+            return json.loads(json.dumps(entry, ensure_ascii=False)) if isinstance(entry, dict) else {}
+
+    def save_deconstruction(self, note_id: str, result: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            ws = self._data["note_workspaces"].setdefault(note_id, {})
+            ws["note_id"] = note_id
+            ws["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ws["deconstruction"] = result
+            if isinstance(result.get("angles"), list) and result["angles"]:
+                ws["angles"] = result["angles"]
+            ws.setdefault("rewrites", [])
+            self._save()
+            return json.loads(json.dumps(ws, ensure_ascii=False))
+
+    def save_angles(self, note_id: str, angles: list[dict[str, Any]]) -> dict[str, Any]:
+        with self._lock:
+            ws = self._data["note_workspaces"].setdefault(note_id, {})
+            ws["note_id"] = note_id
+            ws["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            ws["angles"] = angles
+            ws.setdefault("rewrites", [])
+            self._save()
+            return json.loads(json.dumps(ws, ensure_ascii=False))
+
+    def append_rewrite(self, note_id: str, rewrite_item: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            ws = self._data["note_workspaces"].setdefault(note_id, {})
+            ws["note_id"] = note_id
+            ws["updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            rewrites = ws.setdefault("rewrites", [])
+            rewrites.insert(0, rewrite_item)
+            ws["rewrites"] = rewrites[:12]
+            self._save()
+            return json.loads(json.dumps(ws, ensure_ascii=False))
+
+    def list_note_summary(self) -> dict[str, dict[str, Any]]:
+        """返回每篇已分析笔记的摘要索引，供图库徽标与最近记录展示。"""
+        with self._lock:
+            out: dict[str, dict[str, Any]] = {}
+            for nid, ws in self._data["note_workspaces"].items():
+                if not isinstance(ws, dict):
+                    continue
+                dec = ws.get("deconstruction") if isinstance(ws.get("deconstruction"), dict) else None
+                rewrites = ws.get("rewrites") if isinstance(ws.get("rewrites"), list) else []
+                out[nid] = {
+                    "note_id": nid,
+                    "has_deconstruction": bool(dec),
+                    "rewrite_count": len(rewrites),
+                    "updated_at": str(ws.get("updated_at") or ""),
+                    "one_liner": str((dec or {}).get("one_liner") or ""),
+                    "provider_label": str((dec or {}).get("provider_label") or ""),
+                }
+            return out
+
+    def get_account_review(self, account_id: str) -> dict[str, Any]:
+        with self._lock:
+            entry = self._data["account_reviews"].get(account_id)
+            return json.loads(json.dumps(entry, ensure_ascii=False)) if isinstance(entry, dict) else {}
+
+    def save_account_review(self, account_id: str, review: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            self._data["account_reviews"][account_id] = review
+            self._save()
+            return json.loads(json.dumps(review, ensure_ascii=False))
+
+    def list_account_reviews(self) -> dict[str, dict[str, Any]]:
+        with self._lock:
+            return json.loads(json.dumps(self._data["account_reviews"], ensure_ascii=False))
+
+    def export_markdown(self, title: str, content: str, prefix: str = "拆解复刻") -> Path:
+        """把拆解或仿写结果导出到 output/AI拆解与仿写/ 目录。"""
+        self.exports_dir.mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M")
+        slug = sanitize_filename(title, max_len=40, fallback="未命名")
+        target = self.exports_dir / f"{ts}_{prefix}_{slug}.md"
+        target.write_text(content, encoding="utf-8")
+        return target
