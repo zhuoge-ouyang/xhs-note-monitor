@@ -295,7 +295,15 @@ function renderOverview() {
   animateNumber("statTotalNotes", stats.total_notes || 0);
   animateNumber("statTotalImages", stats.total_images || 0);
   $("statNotesToday").textContent = `今日发布 ${stats.notes_today || 0} 篇`;
-  $("statTotalVideos").textContent = `含 ${stats.total_videos || 0} 个视频原件`;
+  const missingVids = Number(stats.missing_videos) || 0;
+  $("statTotalVideos").textContent = missingVids > 0
+    ? `含 ${stats.total_videos || 0} 个视频原件 · ${missingVids} 个待补下`
+    : `含 ${stats.total_videos || 0} 个视频原件`;
+  const repairBtn = $("btnHeroRepairVideos");
+  if (repairBtn) {
+    repairBtn.style.display = missingVids > 0 ? "inline-flex" : "none";
+    repairBtn.textContent = `补下缺失视频 (${missingVids})`;
+  }
   $("statScheduleInterval").textContent = formatScheduleSummary(cfg);
 
   // 分类占比条（动态融合自定义类别 + 智能识别出的动态类别）
@@ -519,7 +527,7 @@ function renderGallery() {
                 </div>
                 <div class="timeline-right">
                   <div>${escapeHtml((n.publish_time || "").slice(11, 16))}</div>
-                  <div>${(n.local_images || []).length} 张图片${n.note_type === "video" ? " · 视频" : ""}</div>
+                  <div>${(n.local_images || []).length} 张图片${n.local_video ? " · ▶ 视频已存" : (n.note_type === "video" ? " · 视频待补下" : "")}</div>
                 </div>
               </div>`;
             })
@@ -541,7 +549,7 @@ function renderGallery() {
               <span class="color-dot" style="background:${escapeHtml(n.category_color)}"></span>
               <span>${escapeHtml(n.category)}</span>
             </div>
-            <div class="cover-badge-right">${n.note_type === "video" ? "视频 · " : ""}${imgCount} 图</div>
+            <div class="cover-badge-right">${n.local_video ? "▶ 视频" : (n.note_type === "video" ? "视频待补下" : `${imgCount} 图`)}</div>
           </div>
           <div class="note-card-body">
             <div class="note-card-title">${escapeHtml(n.title)}</div>
@@ -862,18 +870,55 @@ function closeAccountModal() {
   $("accountModalBackdrop").classList.remove("open");
 }
 
-/* ==================== 高清笔记详情灯箱 ==================== */
+/* ==================== 高清笔记详情灯箱（支持原图与本地视频播放） ==================== */
+function getModalMediaItems(note) {
+  if (!note) return [];
+  const items = [];
+  const imgs = note.local_images || [];
+  const poster = imgs.length > 0 ? mediaUrl(imgs[0]) : "";
+  if (note.local_video) {
+    items.push({ type: "video", src: mediaUrl(note.local_video), poster });
+  }
+  imgs.forEach((p) => {
+    items.push({ type: "image", src: mediaUrl(p) });
+  });
+  return items;
+}
+
+function stopModalVideo(clearSrc = false) {
+  const vid = $("detailMainVideo");
+  if (!vid) return;
+  try {
+    vid.pause();
+    if (clearSrc) {
+      vid.removeAttribute("src");
+      vid.removeAttribute("poster");
+      vid.load();
+    }
+  } catch (_) {}
+}
+
 function openNoteDetail(noteId) {
   const note = (state.notes || []).find((n) => n.note_id === noteId);
   if (!note) return;
   state.modal.note = note;
   state.modal.imgIndex = 0;
 
+  renderNoteDetailMeta(note);
+  renderModalImages();
+  $("noteModalBackdrop").classList.add("open");
+}
+
+function renderNoteDetailMeta(note) {
   const srcText = SOURCE_LABELS[note.classify_source] || "自动分类";
+  const videoTag = note.local_video
+    ? `<span class="chip chip-green">本地视频可播</span>`
+    : (note.note_type === "video" ? `<span class="chip chip-amber">视频笔记（原片待补下）</span>` : `<span class="chip">图文笔记</span>`);
+
   $("detailBadges").innerHTML = `
     <span class="chip" style="background:${escapeHtml(note.category_color)}22;color:${escapeHtml(note.category_color)}">${escapeHtml(note.category)}</span>
     <span class="chip">${escapeHtml(srcText)}</span>
-    <span class="chip">${note.note_type === "video" ? "视频笔记" : "图文笔记"}</span>
+    ${videoTag}
     ${note.ip_location ? `<span class="chip">IP：${escapeHtml(note.ip_location)}</span>` : ""}
   `;
   $("detailTitle").textContent = note.title || "无标题笔记";
@@ -889,43 +934,84 @@ function openNoteDetail(noteId) {
     <span>分享 ${escapeHtml(note.share_count)}</span>
   `;
 
-  renderModalImages();
-  $("noteModalBackdrop").classList.add("open");
+  const repairBtn = $("btnDetailRepairVideo");
+  if (repairBtn) {
+    repairBtn.style.display = note.note_type === "video" && !note.local_video ? "inline-flex" : "none";
+  }
+  const openFolderBtn = $("btnDetailOpenFolder");
+  if (openFolderBtn) {
+    openFolderBtn.textContent = note.note_type === "video" ? "打开本地视频目录" : "打开本地图片目录";
+  }
 }
 
 function renderModalImages() {
   const note = state.modal.note;
   if (!note) return;
-  const imgs = note.local_images || [];
+  const items = getModalMediaItems(note);
   const mainImg = $("detailMainImg");
+  const mainVideo = $("detailMainVideo");
   const thumbs = $("detailThumbs");
   const counter = $("detailImgCounter");
 
-  if (imgs.length === 0) {
+  if (items.length === 0) {
+    stopModalVideo(true);
+    mainVideo.style.display = "none";
     mainImg.style.display = "none";
-    counter.textContent = "无图片";
+    counter.style.display = "block";
+    counter.textContent = "无媒体文件";
     thumbs.innerHTML = "";
     $("btnPrevImg").style.display = "none";
     $("btnNextImg").style.display = "none";
     return;
   }
 
-  mainImg.style.display = "block";
-  const idx = ((state.modal.imgIndex % imgs.length) + imgs.length) % imgs.length;
+  const idx = ((state.modal.imgIndex % items.length) + items.length) % items.length;
   state.modal.imgIndex = idx;
-  mainImg.style.opacity = "0.4";
-  mainImg.src = mediaUrl(imgs[idx]);
-  mainImg.onload = () => { mainImg.style.opacity = "1"; };
-  counter.textContent = `${idx + 1} / ${imgs.length}`;
-  $("btnPrevImg").style.display = imgs.length > 1 ? "block" : "none";
-  $("btnNextImg").style.display = imgs.length > 1 ? "block" : "none";
+  const activeItem = items[idx];
 
-  thumbs.innerHTML = imgs
-    .map(
-      (p, i) =>
-        `<img class="detail-thumb-item ${i === idx ? "active" : ""}" src="${mediaUrl(p)}" data-img-idx="${i}" />`
-    )
+  if (activeItem.type === "video") {
+    mainImg.style.display = "none";
+    mainVideo.style.display = "block";
+    if (activeItem.poster) {
+      mainVideo.poster = activeItem.poster;
+    } else {
+      mainVideo.removeAttribute("poster");
+    }
+    if (mainVideo.dataset.loadedSrc !== activeItem.src) {
+      mainVideo.dataset.loadedSrc = activeItem.src;
+      mainVideo.src = activeItem.src;
+      mainVideo.load();
+    }
+    // 播放视频时隐藏底部计数器，避免遮挡播放器进度条
+    counter.style.display = "none";
+  } else {
+    stopModalVideo(false);
+    mainVideo.style.display = "none";
+    mainImg.style.display = "block";
+    mainImg.style.opacity = "0.4";
+    mainImg.src = activeItem.src;
+    mainImg.onload = () => { mainImg.style.opacity = "1"; };
+    counter.style.display = "block";
+    const imageOffset = note.local_video ? idx : idx + 1;
+    const totalImages = (note.local_images || []).length;
+    counter.textContent = note.local_video ? `封面 / 图 ${imageOffset} / ${totalImages}` : `${idx + 1} / ${items.length}`;
+  }
+
+  $("btnPrevImg").style.display = items.length > 1 ? "block" : "none";
+  $("btnNextImg").style.display = items.length > 1 ? "block" : "none";
+
+  thumbs.innerHTML = items
+    .map((item, i) => {
+      if (item.type === "video") {
+        return `<button type="button" class="detail-thumb-video ${i === idx ? "active" : ""}" data-img-idx="${i}" title="播放本地视频">
+          ${item.poster ? `<img src="${item.poster}" alt="视频" />` : ""}
+          <span class="thumb-play-icon">▶</span>
+        </button>`;
+      }
+      return `<img class="detail-thumb-item ${i === idx ? "active" : ""}" src="${item.src}" data-img-idx="${i}" alt="笔记图片" />`;
+    })
     .join("");
+
   thumbs.querySelectorAll("[data-img-idx]").forEach((t) => {
     t.addEventListener("click", () => {
       state.modal.imgIndex = Number(t.dataset.imgIdx);
@@ -935,6 +1021,9 @@ function renderModalImages() {
 }
 
 function closeNoteDetail() {
+  stopModalVideo(true);
+  const mainVideo = $("detailMainVideo");
+  if (mainVideo) delete mainVideo.dataset.loadedSrc;
   $("noteModalBackdrop").classList.remove("open");
 }
 
@@ -992,11 +1081,28 @@ async function pollLive() {
       state.stats = fresh.stats;
       state.notes = fresh.notes || [];
       renderAll();
+
+      // 若详情弹窗处于打开状态，实时同步最新笔记（例如补下视频完成后自动切为可播放状态）
+      if ($("noteModalBackdrop").classList.contains("open") && state.modal.note) {
+        const prevHadVideo = Boolean(state.modal.note.local_video);
+        const updatedNote = (state.notes || []).find((n) => n.note_id === state.modal.note.note_id);
+        if (updatedNote) {
+          state.modal.note = updatedNote;
+          if (!prevHadVideo && updatedNote.local_video) {
+            state.modal.imgIndex = 0;
+          }
+          renderNoteDetailMeta(updatedNote);
+          renderModalImages();
+        }
+      }
     }
     if (wasCrawling && !live.is_crawling && live.last_run) {
       const r = live.last_run;
-      if (r.success) {
-        showToast(`巡检完成：新增 ${r.new_notes_count} 篇笔记，${r.images_downloaded} 张原图`, "success");
+      if (r.kind === "video_repair") {
+        showToast(r.message || (r.success ? "视频补全完成" : "视频补全未完成"), r.success ? "success" : "warn");
+      } else if (r.success) {
+        const vidPart = r.videos_downloaded ? `，${r.videos_downloaded} 个视频` : "";
+        showToast(`巡检完成：新增 ${r.new_notes_count} 篇笔记，${r.images_downloaded} 张原图${vidPart}`, "success");
       } else {
         showToast(r.error_message || "巡检未完成，请查看日志", "warn");
       }
@@ -1032,6 +1138,11 @@ function bindEvents() {
   $("btnHeroCrawlSingle").addEventListener("click", async () => {
     const hours = Number($("quickWindowSelect").value) || 24;
     const res = await pyApi("start_crawl", hours, state.activeAccountId);
+    if (res) showToast(res.message, res.ok ? "info" : "warn");
+  });
+
+  $("btnHeroRepairVideos").addEventListener("click", async () => {
+    const res = await pyApi("repair_videos", state.activeAccountId, "");
     if (res) showToast(res.message, res.ok ? "info" : "warn");
   });
 
@@ -1109,6 +1220,11 @@ function bindEvents() {
   $("btnNextImg").addEventListener("click", () => {
     state.modal.imgIndex += 1;
     renderModalImages();
+  });
+  $("btnDetailRepairVideo").addEventListener("click", async () => {
+    if (!state.modal.note?.note_id) return;
+    const res = await pyApi("repair_videos", state.modal.note.account_id || "ALL", state.modal.note.note_id);
+    if (res) showToast(res.message, res.ok ? "info" : "warn");
   });
   $("btnDetailOpenFolder").addEventListener("click", () => {
     if (state.modal.note?.folder_rel_path) pyApi("open_note_folder", state.modal.note.folder_rel_path);

@@ -305,6 +305,66 @@ class DesktopAPI:
         threading.Thread(target=worker, name="AvatarSyncWorker", daemon=True).start()
         return {"ok": True, "message": "正在同步真实小红书头像，几秒内自动刷新…"}
 
+    def repair_videos(self, account_id: str = "ALL", note_id: str = "") -> dict[str, Any]:
+        """后台原地补全已归档但缺少本地 MP4 原片的视频笔记。"""
+        with self._state_lock:
+            if self._is_crawling or self._is_logging_in:
+                return {"ok": False, "message": "浏览器正忙，请等当前任务完成后再补下视频。"}
+            note_ids = [note_id] if note_id else None
+            missing = self.storage.list_missing_video_notes(
+                account_id="" if account_id in ("", "ALL", "全部") else account_id,
+                note_ids=note_ids,
+            )
+            if not missing:
+                return {"ok": True, "message": "所有视频笔记都已保存到本地，无需补下。"}
+            self._is_crawling = True
+            self._progress = {
+                "stage": "video_repair",
+                "current": 0,
+                "total": len(missing),
+                "detail": f"正在准备补下 {len(missing)} 个缺失视频…",
+            }
+
+        target_ids = [account_id] if (account_id and account_id != "ALL" and not note_id) else None
+        target_note_ids = [note_id] if note_id else None
+
+        def on_progress(p: dict[str, Any]) -> None:
+            with self._state_lock:
+                self._progress = p
+
+        def worker() -> None:
+            try:
+                res = self.crawler.repair_missing_videos(
+                    config=self.config,
+                    target_account_ids=target_ids,
+                    note_ids=target_note_ids,
+                    progress_cb=on_progress,
+                )
+                if res.get("login_expired"):
+                    with self._state_lock:
+                        self._login_status = {
+                            "logged_in": False,
+                            "nickname": "",
+                            "message": res.get("message", "登录态已过期"),
+                        }
+                with self._state_lock:
+                    self._last_run = {
+                        "success": bool(res.get("ok")),
+                        "kind": "video_repair",
+                        "repaired": int(res.get("repaired", 0)),
+                        "total": int(res.get("total", 0)),
+                        "error_message": "" if res.get("ok") else str(res.get("message", "")),
+                        "message": str(res.get("message", "")),
+                    }
+            finally:
+                with self._state_lock:
+                    self._is_crawling = False
+                    self._progress = {"stage": "idle", "current": 0, "total": 0, "detail": "待命中"}
+                self._bump_version()
+
+        threading.Thread(target=worker, name="VideoRepairWorker", daemon=True).start()
+        return {"ok": True, "message": f"正在补下 {len(missing)} 个缺失视频原片，请稍候…"}
+
     # ---------- 配置、多监控对象编辑与智能分类 ----------
 
     def _run_reclassify(self, account_id: str = "") -> int:

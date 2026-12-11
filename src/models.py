@@ -219,6 +219,7 @@ class NoteRecord:
     image_urls: list[str] = field(default_factory=list)
     local_images: list[str] = field(default_factory=list)
     video_url: str = ""
+    video_backup_urls: list[str] = field(default_factory=list)
     local_video: str = ""
     folder_rel_path: str = ""
     is_pinned: bool = False
@@ -253,6 +254,7 @@ class NoteRecord:
             image_urls=list(data.get("image_urls", [])),
             local_images=list(data.get("local_images", [])),
             video_url=str(data.get("video_url", "")),
+            video_backup_urls=list(data.get("video_backup_urls", [])),
             local_video=str(data.get("local_video", "")),
             folder_rel_path=str(data.get("folder_rel_path", "")),
             is_pinned=bool(data.get("is_pinned", False)),

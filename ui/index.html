@@ -188,6 +188,7 @@
               </div>
             </div>
             <div class="hero-account-actions">
+              <button class="btn btn-soft" id="btnHeroRepairVideos" style="display:none;">补下缺失视频</button>
               <button class="btn btn-glass" id="btnHeroOpenProfile">打开主页</button>
               <button class="btn btn-soft" id="btnHeroCrawlSingle" style="display:none;">只抓此对象</button>
               <button class="btn btn-glass" id="btnHeroGoGallery">查看图库</button>
@@ -575,9 +576,10 @@
 
       <div class="detail-media-pane">
         <div class="detail-stage">
+          <video id="detailMainVideo" class="detail-video" controls playsinline preload="metadata" style="display:none;"></video>
           <img id="detailMainImg" src="" alt="笔记原图" />
-          <button class="stage-nav prev" id="btnPrevImg" title="上一张">‹</button>
-          <button class="stage-nav next" id="btnNextImg" title="下一张">›</button>
+          <button class="stage-nav prev" id="btnPrevImg" title="上一项">‹</button>
+          <button class="stage-nav next" id="btnNextImg" title="下一项">›</button>
           <div class="stage-counter" id="detailImgCounter">1 / 1</div>
         </div>
         <div class="detail-thumbs" id="detailThumbs"></div>
@@ -591,6 +593,7 @@
         <div class="detail-tags" id="detailTags"></div>
         <div class="detail-stats-bar" id="detailStatsBar"></div>
         <div class="detail-actions">
+          <button class="btn btn-soft" id="btnDetailRepairVideo" style="display:none;">补下视频原片</button>
           <button class="btn btn-primary" id="btnDetailOpenFolder">打开本地图片目录</button>
           <button class="btn btn-glass" id="btnDetailOpenUrl">浏览器查看原文</button>
         </div>

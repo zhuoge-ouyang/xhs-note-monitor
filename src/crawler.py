@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import re
@@ -10,7 +11,7 @@ import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 from playwright.sync_api import BrowserContext, Page, Response, sync_playwright
@@ -136,6 +137,96 @@ def _normalize_url(url: str) -> str:
     if u.startswith("http://"):
         return "https://" + u[len("http://"):]
     return u
+
+
+def _safe_int(val: Any) -> int:
+    try:
+        return int(val or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _codec_priority(codec_name: str) -> int:
+    """按 Windows 桌面端兼容性排序：H.264 最高，其次 H.265、AV1，其余垫底。"""
+    c = (codec_name or "").strip().lower()
+    if any(k in c for k in ("h264", "avc", "264")):
+        return 3
+    if any(k in c for k in ("h265", "hevc", "265")):
+        return 2
+    if "av1" in c:
+        return 1
+    return 0
+
+
+def extract_video_candidates(video_obj: Any, extra_urls: Optional[list[str]] = None) -> list[str]:
+    """从笔记 video 结构中提取所有 MP4 候选直链（兼容动态混淆的 stream 键名，优选 1080P H.264）。"""
+    streams_to_scan: list[dict[str, Any]] = []
+    if isinstance(video_obj, dict):
+        media = video_obj.get("media")
+        if isinstance(media, dict) and isinstance(media.get("stream"), dict):
+            streams_to_scan.append(media["stream"])
+
+        # 兼容 mediaV2 / media_v2（小红书有时将其编码为 JSON 字符串）
+        for v2_key in ("mediaV2", "media_v2"):
+            media_v2 = video_obj.get(v2_key)
+            if isinstance(media_v2, str) and media_v2.strip():
+                try:
+                    media_v2 = json.loads(media_v2)
+                except Exception:
+                    media_v2 = None
+            if isinstance(media_v2, dict) and isinstance(media_v2.get("stream"), dict):
+                streams_to_scan.append(media_v2["stream"])
+
+    ranked_entries: list[tuple[tuple[int, int, int, int], list[str]]] = []
+    for stream in streams_to_scan:
+        for group_key, candidates in stream.items():
+            if not isinstance(candidates, list):
+                continue
+            for item in candidates:
+                if not isinstance(item, dict):
+                    continue
+                urls: list[str] = []
+                master = _normalize_url(str(item.get("master_url") or item.get("masterUrl") or ""))
+                if master.startswith("https://"):
+                    urls.append(master)
+                for b_url in item.get("backup_urls") or item.get("backupUrls") or []:
+                    norm_b = _normalize_url(str(b_url or ""))
+                    if norm_b.startswith("https://") and norm_b not in urls:
+                        urls.append(norm_b)
+                if not urls:
+                    continue
+
+                codec = str(item.get("video_codec") or item.get("videoCodec") or "").strip()
+                if not codec and _codec_priority(str(group_key)) > 0:
+                    codec = str(group_key)
+                width = _safe_int(item.get("width"))
+                height = _safe_int(item.get("height"))
+                pixels = width * height
+                bitrate = _safe_int(
+                    item.get("avg_bitrate")
+                    or item.get("avgBitrate")
+                    or item.get("video_bitrate")
+                    or item.get("videoBitrate")
+                )
+                size = _safe_int(item.get("size"))
+                score = (_codec_priority(codec), pixels, bitrate, size)
+                ranked_entries.append((score, urls))
+
+    ranked_entries.sort(key=lambda pair: pair[0], reverse=True)
+
+    ordered_urls: list[str] = []
+    for _, urls in ranked_entries:
+        for u in urls:
+            if u not in ordered_urls:
+                ordered_urls.append(u)
+
+    # 追加通过网络层兜底捕获到的真实播放流（放末尾或仅在主解析为空时生效）
+    for raw_u in extra_urls or []:
+        norm_u = _normalize_url(str(raw_u or ""))
+        if norm_u.startswith("https://") and norm_u not in ordered_urls:
+            ordered_urls.append(norm_u)
+
+    return ordered_urls
 
 
 def download_account_avatar(
@@ -271,25 +362,11 @@ def parse_note_detail_payload(
         if chosen and chosen not in image_urls:
             image_urls.append(chosen)
 
-    # 视频直链提取
-    video_url = ""
-    video_obj = card.get("video") or {}
-    if isinstance(video_obj, dict):
-        media = video_obj.get("media") or {}
-        stream = media.get("stream") or {}
-        for codec in ("h264", "h265", "av1"):
-            candidates = stream.get(codec) or []
-            if isinstance(candidates, list) and candidates:
-                first = candidates[0]
-                if isinstance(first, dict):
-                    master = first.get("master_url") or first.get("masterUrl") or ""
-                    if not master:
-                        backups = first.get("backup_urls") or first.get("backupUrls") or []
-                        if backups:
-                            master = backups[0]
-                    if master:
-                        video_url = _normalize_url(str(master))
-                        break
+    # 视频直链提取（遍历所有 stream 分组兼容混淆键名，按 H.264 与清晰度优选高清原片）
+    captured_video_urls = raw.get("_captured_video_urls") if isinstance(raw.get("_captured_video_urls"), list) else []
+    video_candidates = extract_video_candidates(card.get("video"), extra_urls=captured_video_urls)
+    video_url = video_candidates[0] if video_candidates else ""
+    video_backup_urls = video_candidates[1:8]
 
     # 作者昵称回填
     user_obj = card.get("user") or {}
@@ -329,6 +406,7 @@ def parse_note_detail_payload(
         note_url=note_url,
         image_urls=image_urls,
         video_url=video_url,
+        video_backup_urls=video_backup_urls,
         is_pinned=is_pinned,
         ip_location=ip_location,
     )
@@ -690,6 +768,7 @@ class XiaohongshuCrawler:
         page: Page,
         note_id: str,
         xsec_token: str,
+        direct_url: str = "",
     ) -> tuple[Optional[dict[str, Any]], str, bool, str]:
         """进入单篇笔记详情页，提取完整正文、精准时间戳、高清图片列表和视频地址。"""
         if xsec_token:
@@ -697,15 +776,35 @@ class XiaohongshuCrawler:
                 f"https://www.xiaohongshu.com/explore/{note_id}"
                 f"?xsec_token={quote(xsec_token, safe='')}&xsec_source=pc_user"
             )
+        elif direct_url:
+            note_url = direct_url.strip()
         else:
             note_url = f"https://www.xiaohongshu.com/explore/{note_id}"
 
         feed_item: dict[str, Any] = {}
+        captured_video_urls: list[str] = []
         login_expired = False
 
         def on_response(resp: Response) -> None:
             nonlocal login_expired
-            if "/api/sns/web/v1/feed" not in resp.url:
+            resp_url = resp.url or ""
+            # 兜底监听：记录页面真实播放产生的 MP4 媒体流（仅在页面结构解析不到直链时使用）
+            try:
+                if resp.status in (200, 206):
+                    ct = (resp.headers.get("content-type") or "").lower()
+                    url_lower = resp_url.lower()
+                    is_video_stream = (
+                        ct.startswith("video/mp4")
+                        or ("xhscdn.com/stream/" in url_lower and ".m3u8" not in url_lower and ".ts" not in url_lower)
+                    )
+                    if is_video_stream:
+                        norm_v = _normalize_url(resp_url)
+                        if norm_v.startswith("https://") and norm_v not in captured_video_urls:
+                            captured_video_urls.append(norm_v)
+            except Exception:
+                pass
+
+            if "/api/sns/web/v1/feed" not in resp_url:
                 return
             try:
                 payload = resp.json()
@@ -731,17 +830,42 @@ class XiaohongshuCrawler:
             if login_expired:
                 return None, note_url, True, "小红书登录态已过期。"
 
+            detail_obj: Optional[dict[str, Any]] = None
             if feed_item:
-                return feed_item, note_url, False, ""
+                detail_obj = dict(feed_item)
+            else:
+                try:
+                    ssr_note = page.evaluate(JS_EXTRACT_NOTE_DETAIL, note_id)
+                    if isinstance(ssr_note, dict) and (
+                        ssr_note.get("noteId") or ssr_note.get("note_id") or ssr_note.get("title") or ssr_note.get("desc")
+                    ):
+                        detail_obj = dict(ssr_note)
+                except Exception:
+                    pass
 
-            try:
-                ssr_note = page.evaluate(JS_EXTRACT_NOTE_DETAIL, note_id)
-                if isinstance(ssr_note, dict) and (ssr_note.get("noteId") or ssr_note.get("note_id") or ssr_note.get("title") or ssr_note.get("desc")):
-                    return ssr_note, note_url, False, ""
-            except Exception:
-                pass
+            if not detail_obj:
+                return None, note_url, False, f"未能解析笔记 {note_id} 的详情数据。"
 
-            return None, note_url, False, f"未能解析笔记 {note_id} 的详情数据。"
+            # 若为视频笔记但页面数据结构未解析出直链，按约定启用实播流兜底拦截并显式记录日志
+            card = detail_obj.get("note_card") or detail_obj.get("noteCard") or detail_obj
+            if isinstance(card, dict) and str(card.get("type") or "").strip().lower() == "video":
+                parsed_candidates = extract_video_candidates(card.get("video"))
+                if not parsed_candidates:
+                    if not captured_video_urls:
+                        page.wait_for_timeout(1500)
+                    if captured_video_urls:
+                        detail_obj["_captured_video_urls"] = list(captured_video_urls)
+                        self._log(
+                            "warn",
+                            f"笔记 {note_id[:10]} 未从结构数据解析出视频直链，已触发实播流兜底捕获（共 {len(captured_video_urls)} 条）。",
+                        )
+                    else:
+                        self._log(
+                            "warn",
+                            f"笔记 {note_id[:10]} 为视频笔记，但未从页面结构或实播流中获取到视频地址（可能被平台限流或未预加载）。",
+                        )
+
+            return detail_obj, note_url, False, ""
         finally:
             try:
                 page.remove_listener("response", on_response)
@@ -962,9 +1086,207 @@ class XiaohongshuCrawler:
             self._log(
                 "success",
                 f"本轮巡检完成：新增 {len(result.new_notes)} 篇笔记、下载 {result.images_downloaded} 张图片"
-                f"（已存在跳过 {result.skipped_existing} 篇，超时段跳过 {result.skipped_older} 篇）。",
+                + (f"、{result.videos_downloaded} 个视频" if result.videos_downloaded else "")
+                + f"（已存在跳过 {result.skipped_existing} 篇，超时段跳过 {result.skipped_older} 篇）。",
             )
         return result
+
+    def repair_missing_videos(
+        self,
+        config: AppConfig,
+        target_account_ids: Optional[list[str]] = None,
+        note_ids: Optional[list[str]] = None,
+        progress_cb: Optional[ProgressCallback] = None,
+    ) -> dict[str, Any]:
+        """为已归档但缺失本地 video.mp4 的视频笔记原地补抓高清视频原片并更新台账。"""
+        self._cancel_event.clear()
+        acc_filter = target_account_ids[0] if (target_account_ids and len(target_account_ids) == 1) else ""
+        missing = self.storage.list_missing_video_notes(account_id=acc_filter, note_ids=note_ids)
+        if target_account_ids and len(target_account_ids) > 1:
+            id_set = set(target_account_ids)
+            missing = [r for r in missing if r.account_id in id_set]
+
+        if not missing:
+            return {
+                "ok": True,
+                "repaired": 0,
+                "failed": 0,
+                "total": 0,
+                "login_expired": False,
+                "message": "所有视频笔记都已保存到本地，无需补下。",
+            }
+
+        if not self._browser_lock.acquire(blocking=False):
+            return {
+                "ok": False,
+                "repaired": 0,
+                "failed": 0,
+                "total": len(missing),
+                "login_expired": False,
+                "message": "浏览器正忙，请等当前任务完成后再补下视频。",
+            }
+
+        def emit_progress(stage: str, current: int = 0, total: int = 0, detail: str = "") -> None:
+            if progress_cb:
+                progress_cb({"stage": stage, "current": current, "total": total, "detail": detail})
+
+        repaired = 0
+        failed = 0
+        total = len(missing)
+        login_expired = False
+        err_msg = ""
+
+        # 按账号分组，便于一次性拉取新鲜的 xsec_token
+        grouped: dict[str, list[NoteRecord]] = {}
+        for rec in missing:
+            grouped.setdefault(rec.account_id, []).append(rec)
+        account_map = {a.id: a for a in config.accounts}
+
+        try:
+            self._log("info", f"开始补下缺失视频：共检测到 {total} 篇视频笔记尚未保存原片…")
+            emit_progress("video_repair", 0, total, f"准备补下 {total} 个缺失视频…")
+
+            with sync_playwright() as p:
+                context = self._launch_context(
+                    p,
+                    headless=config.headless_crawl,
+                    browser_executable=config.browser_executable,
+                )
+                try:
+                    page = context.pages[0] if context.pages else context.new_page()
+                    page.goto("https://www.xiaohongshu.com/explore", wait_until="domcontentloaded", timeout=30000)
+                    page.wait_for_timeout(1800)
+
+                    if self._is_captcha_page(page):
+                        err_msg = "触发小红书安全验证，已暂停补下视频。请稍后再试。"
+                        self._log("warn", err_msg)
+                        return {"ok": False, "repaired": 0, "failed": total, "total": total, "login_expired": False, "message": err_msg}
+
+                    login_info = self._check_page_logged_in(context, page)
+                    if not login_info["logged_in"]:
+                        login_expired = True
+                        err_msg = "小红书登录态已过期，请重新扫码后再补下视频。"
+                        self._log("warn", err_msg)
+                        return {"ok": False, "repaired": 0, "failed": total, "total": total, "login_expired": True, "message": err_msg}
+
+                    processed = 0
+                    for acc_id, recs in grouped.items():
+                        if self._cancel_event.is_set():
+                            break
+                        acc_cfg = account_map.get(acc_id)
+                        fresh_tokens: dict[str, str] = {}
+                        if acc_cfg:
+                            profile_notes, _, expired, p_err = self._fetch_profile_notes(
+                                page, acc_cfg, max_notes=max(config.max_scan_notes, 40)
+                            )
+                            if expired:
+                                login_expired = True
+                                err_msg = p_err
+                                self._log("warn", err_msg)
+                                break
+                            if p_err and "安全验证" in p_err:
+                                err_msg = p_err
+                                self._log("warn", err_msg)
+                                break
+                            for item in profile_notes:
+                                if item.get("note_id") and item.get("xsec_token"):
+                                    fresh_tokens[item["note_id"]] = item["xsec_token"]
+
+                        for rec in recs:
+                            if self._cancel_event.is_set():
+                                break
+                            processed += 1
+                            emit_progress(
+                                "video_repair",
+                                processed,
+                                total,
+                                f"补下视频 ({processed}/{total})：{rec.title[:18]}",
+                            )
+                            xsec = fresh_tokens.get(rec.note_id, "")
+                            if not xsec and rec.note_url:
+                                qs = parse_qs(urlparse(rec.note_url).query)
+                                xsec = (qs.get("xsec_token") or [""])[0]
+
+                            delay = max(1.0, config.request_delay_sec) + random.uniform(0.2, 0.9)
+                            time.sleep(delay)
+
+                            raw_detail, _, detail_expired, detail_err = self._fetch_note_detail(
+                                page, rec.note_id, xsec, direct_url=rec.note_url
+                            )
+                            if detail_expired:
+                                login_expired = True
+                                err_msg = detail_err
+                                self._log("warn", err_msg)
+                                break
+                            if detail_err or not raw_detail:
+                                failed += 1
+                                self._log("warn", f"补下失败《{rec.title}》：{detail_err or '详情为空'}")
+                                if "安全验证" in (detail_err or ""):
+                                    err_msg = detail_err
+                                    break
+                                continue
+
+                            card = raw_detail.get("note_card") or raw_detail.get("noteCard") or raw_detail
+                            captured = (
+                                raw_detail.get("_captured_video_urls")
+                                if isinstance(raw_detail.get("_captured_video_urls"), list)
+                                else []
+                            )
+                            candidates = extract_video_candidates(
+                                card.get("video") if isinstance(card, dict) else {},
+                                extra_urls=captured,
+                            )
+                            if not candidates:
+                                failed += 1
+                                self._log("warn", f"补下跳过《{rec.title}》：未提取到可用视频直链。")
+                                continue
+
+                            updated_rec, ok = self.storage.attach_video_to_note(
+                                rec.note_id,
+                                candidates,
+                                log_fn=lambda msg: self._log("warn", msg),
+                            )
+                            if ok and updated_rec:
+                                repaired += 1
+                                self._log("success", f"已补全高清视频：《{updated_rec.title}》→ {Path(updated_rec.local_video).name}")
+                            else:
+                                failed += 1
+                                self._log("warn", f"视频下载全部线路均失败：《{rec.title}》")
+
+                        if login_expired or ("安全验证" in err_msg):
+                            break
+                finally:
+                    try:
+                        context.close()
+                    except Exception:
+                        pass
+        except Exception as exc:
+            err_msg = f"补下视频异常：{exc}"
+            self._log("error", err_msg)
+        finally:
+            emit_progress("idle", 0, 0, "补下结束")
+            self._browser_lock.release()
+
+        if err_msg:
+            return {
+                "ok": False,
+                "repaired": repaired,
+                "failed": failed,
+                "total": total,
+                "login_expired": login_expired,
+                "message": err_msg,
+            }
+
+        msg = f"视频补全完成：成功补下 {repaired} / {total} 个视频原片" + (f"（{failed} 个失败）" if failed else "。")
+        self._log("success" if repaired > 0 else "warn", msg)
+        return {
+            "ok": repaired > 0 or failed == 0,
+            "repaired": repaired,
+            "failed": failed,
+            "total": total,
+            "login_expired": False,
+            "message": msg,
+        }
 
     def sync_account_avatars(
         self,

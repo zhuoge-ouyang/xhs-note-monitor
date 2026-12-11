@@ -110,6 +110,31 @@ class NoteStorage:
         with self._lock:
             return note_id in self._records
 
+    def _has_local_video_file(self, record: NoteRecord) -> bool:
+        if not record.local_video:
+            return False
+        target = self.output_dir / record.local_video
+        try:
+            return target.is_file() and target.stat().st_size > 0
+        except OSError:
+            return False
+
+    def list_missing_video_notes(
+        self,
+        account_id: str = "",
+        note_ids: Optional[list[str]] = None,
+    ) -> list[NoteRecord]:
+        """列出已归档但缺少本地视频文件的视频笔记。"""
+        id_filter = set(note_ids) if note_ids else None
+        items = self.list_notes(account_id=account_id)
+        result: list[NoteRecord] = []
+        for rec in items:
+            if id_filter is not None and rec.note_id not in id_filter:
+                continue
+            if rec.note_type == "video" and not self._has_local_video_file(rec):
+                result.append(rec)
+        return result
+
     def list_notes(
         self,
         category: str = "",
@@ -162,7 +187,8 @@ class NoteStorage:
         notes_24h = [n for n in scoped if n.publish_timestamp_ms >= cutoff_24h_ms]
         notes_today = [n for n in scoped if n.publish_date == today_str]
         total_images = sum(len(n.local_images) for n in scoped)
-        total_videos = sum(1 for n in scoped if n.local_video)
+        total_videos = sum(1 for n in scoped if self._has_local_video_file(n))
+        missing_videos = sum(1 for n in scoped if n.note_type == "video" and not self._has_local_video_file(n))
 
         cat_counts: dict[str, int] = {}
         cat_colors: dict[str, str] = {}
@@ -184,6 +210,7 @@ class NoteStorage:
             "notes_today": len(notes_today),
             "total_images": total_images,
             "total_videos": total_videos,
+            "missing_videos": missing_videos,
             "category_counts": cat_counts,
             "category_colors": cat_colors,
             "date_counts": {d: date_counts[d] for d in dates_sorted},
@@ -261,29 +288,14 @@ class NoteStorage:
                             log_fn(f"第 {idx} 张图片下载失败（已跳过）：{exc}")
             record.local_images = local_imgs
 
-        if download_media and download_video and record.video_url:
-            headers = {
-                "User-Agent": (
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                ),
-                "Referer": "https://www.xiaohongshu.com/",
-            }
-            try:
-                with httpx.Client(timeout=90.0, follow_redirects=True, headers=headers) as client:
-                    with client.stream("GET", record.video_url) as resp:
-                        resp.raise_for_status()
-                        ext = _guess_extension(record.video_url, resp.headers.get("content-type", ""), ".mp4")
-                        v_target = folder / f"video{ext}"
-                        with v_target.open("wb") as f:
-                            for chunk in resp.iter_bytes(chunk_size=65536):
-                                if chunk:
-                                    f.write(chunk)
-                        record.local_video = v_target.relative_to(self.output_dir).as_posix()
-                        downloaded_videos = 1
-            except Exception as exc:
-                if log_fn:
-                    log_fn(f"视频下载失败（已保留封面与正文）：{exc}")
+        if download_media and download_video:
+            candidates = [u for u in [record.video_url, *record.video_backup_urls] if u]
+            if candidates:
+                rel_video, used_url = self._download_video_with_fallbacks(folder, candidates, log_fn=log_fn)
+                if rel_video:
+                    record.local_video = rel_video
+                    record.video_url = used_url
+                    downloaded_videos = 1
 
         self._write_note_files(folder, record)
 
@@ -293,6 +305,97 @@ class NoteStorage:
 
         self.export_excel()
         return record, downloaded_images, downloaded_videos
+
+    def _download_video_with_fallbacks(
+        self,
+        folder: Path,
+        candidate_urls: list[str],
+        log_fn: Optional[Callable[[str], None]] = None,
+    ) -> tuple[str, str]:
+        """按优先级依次尝试主链与备用链流式下载视频，返回 (rel_path, used_url)。"""
+        deduped: list[str] = []
+        for u in candidate_urls:
+            clean_u = (u or "").strip()
+            if clean_u and clean_u not in deduped:
+                deduped.append(clean_u)
+        if not deduped:
+            return "", ""
+
+        headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Referer": "https://www.xiaohongshu.com/",
+        }
+        part_path = folder / ".video_download.part"
+
+        with httpx.Client(timeout=httpx.Timeout(connect=20.0, read=120.0, write=30.0, pool=20.0), follow_redirects=True, headers=headers) as client:
+            for idx, v_url in enumerate(deduped, start=1):
+                try:
+                    with client.stream("GET", v_url) as resp:
+                        resp.raise_for_status()
+                        ct = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+                        if ct.startswith("text/") or ct == "application/json":
+                            raise ValueError(f"响应类型异常（{ct}），非视频流")
+                        ext = _guess_extension(v_url, ct, ".mp4")
+                        if ext not in (".mp4", ".webm", ".mov", ".m4v"):
+                            ext = ".mp4"
+                        written = 0
+                        with part_path.open("wb") as f:
+                            for chunk in resp.iter_bytes(chunk_size=65536):
+                                if chunk:
+                                    f.write(chunk)
+                                    written += len(chunk)
+                        if written <= 0:
+                            raise ValueError("视频响应内容为空")
+                        v_target = folder / f"video{ext}"
+                        part_path.replace(v_target)
+                        return v_target.relative_to(self.output_dir).as_posix(), v_url
+                except Exception as exc:
+                    try:
+                        if part_path.exists():
+                            part_path.unlink()
+                    except OSError:
+                        pass
+                    if log_fn:
+                        if idx < len(deduped):
+                            log_fn(f"视频线路 {idx}/{len(deduped)} 下载失败（{exc}），自动切换备用线路…")
+                        else:
+                            log_fn(f"视频下载失败（已保留封面与正文，全部 {len(deduped)} 条线路均不可用）：{exc}")
+        return "", ""
+
+    def attach_video_to_note(
+        self,
+        note_id: str,
+        candidate_urls: list[str],
+        log_fn: Optional[Callable[[str], None]] = None,
+    ) -> tuple[Optional[NoteRecord], bool]:
+        """为已存在的笔记原地补下视频文件，并同步更新 meta.json、Markdown、索引与台账。"""
+        with self._lock:
+            record = self._records.get(note_id)
+        if not record:
+            return None, False
+
+        folder = (self.output_dir / record.folder_rel_path) if record.folder_rel_path else self.build_note_folder(record)
+        folder.mkdir(parents=True, exist_ok=True)
+        record.folder_rel_path = folder.relative_to(self.output_dir).as_posix()
+
+        rel_video, used_url = self._download_video_with_fallbacks(folder, candidate_urls, log_fn=log_fn)
+        if not rel_video:
+            return record, False
+
+        record.note_type = "video"
+        record.video_url = used_url
+        record.video_backup_urls = [u for u in candidate_urls if u and u != used_url][:7]
+        record.local_video = rel_video
+        self._write_note_files(folder, record)
+
+        with self._lock:
+            self._records[record.note_id] = record
+            self._save_index()
+        self.export_excel()
+        return record, True
 
     def _write_note_files(self, folder: Path, record: NoteRecord) -> None:
         meta_path = folder / "meta.json"

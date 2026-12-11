@@ -8,13 +8,13 @@ import unittest
 from datetime import datetime
 from pathlib import Path
 from urllib.error import HTTPError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 from openpyxl import load_workbook
 
 from src.classifier import classify_note
 from src.config_manager import ConfigManager, build_default_config
-from src.crawler import parse_note_detail_payload
+from src.crawler import extract_video_candidates, parse_note_detail_payload
 from src.local_server import LocalAssetServer
 from src.models import AccountConfig, CrawlRunResult
 from src.notifier import FeishuNotifier
@@ -207,6 +207,204 @@ class TestCoreWorkflow(unittest.TestCase):
             reloaded = cm.load()
             self.assertEqual(reloaded.schedule_mode, "daily_times")
             self.assertEqual(reloaded.daily_times, ["08:30", "21:30"])
+
+    def test_obfuscated_video_stream_and_1080p_selection(self) -> None:
+        cfg = build_default_config()
+        acc = cfg.accounts[0]
+        now_ms = int(datetime.now().timestamp() * 1000)
+        # 模拟小红书将 stream 键名动态混淆为 EF4 / EF5，且同组含 720p 与 1080p
+        raw_payload = {
+            "note_card": {
+                "note_id": "vid_obf_001",
+                "title": "AI审美积累｜高级感网站设计",
+                "desc": "分享高级感模板 #ai[话题]#",
+                "type": "video",
+                "time": now_ms,
+                "user": {"nickname": "超级小恒"},
+                "image_list": [{"url_default": "http://sns-webpic-qc.xhscdn.com/cover.webp"}],
+                "video": {
+                    "media": {
+                        "stream": {
+                            "EF4": [
+                                {
+                                    "videoCodec": "h264",
+                                    "width": 720,
+                                    "height": 1280,
+                                    "avgBitrate": 1500000,
+                                    "masterUrl": "http://sns-video-v4.xhscdn.com/stream/720p.mp4",
+                                    "backupUrls": ["http://sns-video-v4.xhscdn.com/stream/720p_bak.mp4"],
+                                },
+                                {
+                                    "videoCodec": "h264",
+                                    "width": 1080,
+                                    "height": 1920,
+                                    "avgBitrate": 3200000,
+                                    "masterUrl": "http://sns-video-v4.xhscdn.com/stream/1080p.mp4",
+                                    "backupUrls": ["http://sns-video-v4.xhscdn.com/stream/1080p_bak.mp4"],
+                                },
+                            ],
+                            "EF5": [
+                                {
+                                    "videoCodec": "h265",
+                                    "width": 1080,
+                                    "height": 1920,
+                                    "avgBitrate": 2400000,
+                                    "masterUrl": "http://sns-video-v4.xhscdn.com/stream/1080p_h265.mp4",
+                                }
+                            ],
+                        }
+                    }
+                },
+            }
+        }
+        rec = parse_note_detail_payload(
+            raw=raw_payload,
+            account=acc,
+            note_url="https://www.xiaohongshu.com/explore/vid_obf_001",
+            rules=cfg.categories,
+            auto_smart_classify=True,
+        )
+        assert rec is not None
+        self.assertEqual(rec.note_type, "video")
+        # 优先选择 H.264 1080p 主链并转 HTTPS
+        self.assertEqual(rec.video_url, "https://sns-video-v4.xhscdn.com/stream/1080p.mp4")
+        self.assertIn("https://sns-video-v4.xhscdn.com/stream/1080p_bak.mp4", rec.video_backup_urls)
+        self.assertIn("https://sns-video-v4.xhscdn.com/stream/720p.mp4", rec.video_backup_urls)
+
+        # 验证 mediaV2 为 JSON 字符串时的兼容解析与实播流兜底合并
+        media_v2_json = json.dumps(
+            {
+                "stream": {
+                    "ZZ9": [
+                        {
+                            "video_codec": "h264",
+                            "width": 1080,
+                            "height": 1920,
+                            "master_url": "http://sns-video-v4.xhscdn.com/stream/v2_1080.mp4",
+                        }
+                    ]
+                }
+            }
+        )
+        cands = extract_video_candidates(
+            {"mediaV2": media_v2_json},
+            extra_urls=["https://sns-video-v4.xhscdn.com/stream/fallback_live.mp4"],
+        )
+        self.assertEqual(cands[0], "https://sns-video-v4.xhscdn.com/stream/v2_1080.mp4")
+        self.assertEqual(cands[1], "https://sns-video-v4.xhscdn.com/stream/fallback_live.mp4")
+
+    def test_video_range_streaming_and_fallback_attach(self) -> None:
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        import threading
+
+        fake_mp4 = b"\x00\x00\x00\x18ftypmp42" + b"0123456789ABCDEF" * 64
+
+        class MockCDNHandler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: object) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path == "/primary.mp4":
+                    self.send_response(403)
+                    self.end_headers()
+                    return
+                if self.path == "/backup.mp4":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "video/mp4")
+                    self.send_header("Content-Length", str(len(fake_mp4)))
+                    self.end_headers()
+                    self.wfile.write(fake_mp4)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+        cdn = HTTPServer(("127.0.0.1", 0), MockCDNHandler)
+        cdn_port = cdn.server_address[1]
+        cdn_thread = threading.Thread(target=cdn.serve_forever, daemon=True)
+        cdn_thread.start()
+
+        cfg = build_default_config()
+        acc = cfg.accounts[0]
+        now_ms = int(datetime.now().timestamp() * 1000)
+
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                ui_dir = root / "ui"
+                out_dir = root / "output"
+                av_dir = root / "avatars"
+                ui_dir.mkdir()
+                out_dir.mkdir()
+                av_dir.mkdir()
+
+                storage = NoteStorage(
+                    output_dir=out_dir,
+                    index_file=root / "data" / "notes_index.json",
+                    excel_file=out_dir / "笔记总台账.xlsx",
+                )
+                rec = parse_note_detail_payload(
+                    raw={
+                        "note_card": {
+                            "note_id": "vid_repair_001",
+                            "title": "缺失视频补全测试",
+                            "desc": "先无视频存档，后补下",
+                            "type": "video",
+                            "time": now_ms,
+                            "user": {"nickname": acc.name},
+                            "image_list": [],
+                        }
+                    },
+                    account=acc,
+                    note_url="https://www.xiaohongshu.com/explore/vid_repair_001",
+                    rules=cfg.categories,
+                )
+                assert rec is not None
+                storage.save_note(rec, download_media=False)
+                self.assertEqual(storage.get_stats("ALL")["missing_videos"], 1)
+                self.assertEqual(len(storage.list_missing_video_notes()), 1)
+
+                # 主链 403 -> 自动切换备用链成功并原地补全
+                updated, ok = storage.attach_video_to_note(
+                    "vid_repair_001",
+                    [f"http://127.0.0.1:{cdn_port}/primary.mp4", f"http://127.0.0.1:{cdn_port}/backup.mp4"],
+                )
+                self.assertTrue(ok)
+                assert updated is not None
+                self.assertTrue(updated.local_video.endswith("video.mp4"))
+                self.assertEqual(storage.get_stats("ALL")["total_videos"], 1)
+                self.assertEqual(storage.get_stats("ALL")["missing_videos"], 0)
+                md_text = (out_dir / updated.folder_rel_path / "笔记内容.md").read_text(encoding="utf-8")
+                self.assertIn("video.mp4", md_text)
+
+                # 验证 LocalAssetServer 对 video.mp4 的 HTTP Range (206) 与 416 支持
+                server = LocalAssetServer(ui_dir=ui_dir, output_dir=out_dir, avatars_dir=av_dir)
+                base = server.start()
+                try:
+                    media_url = f"{base}/media/" + "/".join(updated.local_video.split("/"))
+                    from urllib.parse import quote
+                    safe_media_url = f"{base}/media/" + "/".join(quote(seg) for seg in updated.local_video.split("/"))
+                    req_partial = Request(safe_media_url, headers={"Range": "bytes=0-15"})
+                    with urlopen(req_partial) as r:
+                        self.assertEqual(r.status, 206)
+                        self.assertEqual(r.headers.get("Accept-Ranges"), "bytes")
+                        self.assertEqual(r.headers.get("Content-Type"), "video/mp4")
+                        self.assertEqual(r.headers.get("Content-Range"), f"bytes 0-15/{len(fake_mp4)}")
+                        self.assertEqual(r.read(), fake_mp4[:16])
+
+                    req_suffix = Request(safe_media_url, headers={"Range": "bytes=-8"})
+                    with urlopen(req_suffix) as r2:
+                        self.assertEqual(r2.status, 206)
+                        self.assertEqual(r2.read(), fake_mp4[-8:])
+
+                    req_bad = Request(safe_media_url, headers={"Range": f"bytes={len(fake_mp4) + 10}-"})
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(req_bad)
+                    self.assertEqual(ctx.exception.code, 416)
+                finally:
+                    server.stop()
+        finally:
+            cdn.shutdown()
+            cdn.server_close()
 
 
 if __name__ == "__main__":
