@@ -1,0 +1,849 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AIGC创作台 · 小白 3 分钟上手教程</title>
+  <style>
+    :root {
+      --bg: #f5f6fa;
+      --surface: rgba(255, 255, 255, 0.86);
+      --surface-solid: #ffffff;
+      --text: #1d1d1f;
+      --text-2: #4b4d56;
+      --text-3: #86868b;
+      --border: rgba(15, 23, 42, 0.08);
+      --accent: #007aff;
+      --accent-soft: rgba(0, 122, 255, 0.1);
+      --purple: #6b5ce7;
+      --purple-soft: rgba(107, 92, 231, 0.11);
+      --pink: #e8558c;
+      --green: #1f9d4c;
+      --green-soft: rgba(52, 199, 89, 0.13);
+      --amber: #c06a00;
+      --amber-soft: rgba(255, 149, 0, 0.13);
+      --radius-xl: 24px;
+      --radius-lg: 18px;
+      --radius-md: 12px;
+      --shadow: 0 14px 36px -14px rgba(15, 23, 42, 0.12), 0 2px 6px rgba(15, 23, 42, 0.04);
+      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+      background:
+        radial-gradient(900px 480px at 8% -5%, rgba(107, 92, 231, 0.13), transparent 60%),
+        radial-gradient(760px 440px at 95% 4%, rgba(232, 85, 140, 0.11), transparent 60%),
+        radial-gradient(840px 520px at 50% 100%, rgba(0, 122, 255, 0.09), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.68;
+      -webkit-font-smoothing: antialiased;
+      padding-bottom: 72px;
+    }
+
+    /* 顶部磨砂导航栏 */
+    .top-nav {
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      backdrop-filter: blur(22px) saturate(180%);
+      -webkit-backdrop-filter: blur(22px) saturate(180%);
+      background: rgba(245, 246, 250, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+    .top-nav-inner {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 11px;
+      text-decoration: none;
+      color: var(--text);
+    }
+    .brand-icon {
+      width: 36px;
+      height: 36px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #4f5bd5 0%, #8a56e8 48%, #f06595 100%);
+      display: grid;
+      place-items: center;
+      box-shadow: 0 8px 18px -6px rgba(107, 92, 231, 0.55);
+      flex-shrink: 0;
+    }
+    .brand-title { font-size: 16px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand-sub { font-size: 11.5px; color: var(--text-3); }
+
+    .nav-links {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .nav-links a {
+      text-decoration: none;
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--text-2);
+      padding: 6px 12px;
+      border-radius: 999px;
+      transition: all 0.2s var(--ease);
+    }
+    .nav-links a:hover, .nav-links a.active {
+      background: #fff;
+      color: var(--text);
+      box-shadow: 0 3px 10px -4px rgba(15, 23, 42, 0.16);
+    }
+
+    .container {
+      max-width: 1040px;
+      margin: 0 auto;
+      padding: 28px 24px 0;
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }
+
+    /* 封面 Hero */
+    .hero {
+      background: linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(244, 246, 255, 0.9) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.9);
+      border-radius: 28px;
+      padding: 36px 36px 32px;
+      box-shadow: var(--shadow);
+      position: relative;
+      overflow: hidden;
+    }
+    .hero-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 13px;
+      border-radius: 999px;
+      background: var(--purple-soft);
+      color: var(--purple);
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 14px;
+    }
+    .hero h1 {
+      font-size: clamp(26px, 3.6vw, 36px);
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.24;
+      margin-bottom: 12px;
+    }
+    .hero h1 .grad {
+      background: linear-gradient(135deg, #4c5be6 0%, #8a56e8 50%, #e8558c 100%);
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .hero-desc {
+      font-size: 15px;
+      color: var(--text-2);
+      max-width: 720px;
+      margin-bottom: 24px;
+    }
+
+    .hero-pillars {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 14px;
+    }
+    .pillar {
+      background: rgba(255, 255, 255, 0.85);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 16px 18px;
+    }
+    .pillar-num {
+      display: inline-grid;
+      place-items: center;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .p-blue { background: var(--accent-soft); color: var(--accent); }
+    .p-purple { background: var(--purple-soft); color: var(--purple); }
+    .p-green { background: var(--green-soft); color: var(--green); }
+    .pillar h3 { font-size: 15px; font-weight: 700; margin-bottom: 4px; }
+    .pillar p { font-size: 13px; color: var(--text-2); }
+
+    /* 通用大卡片 */
+    .card {
+      background: var(--surface);
+      backdrop-filter: blur(18px);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-xl);
+      padding: 28px 30px;
+      box-shadow: var(--shadow);
+      scroll-margin-top: 78px;
+    }
+    .section-kicker {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--purple);
+      margin-bottom: 4px;
+    }
+    .section-title {
+      font-size: 22px;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      margin-bottom: 6px;
+    }
+    .section-sub {
+      font-size: 14px;
+      color: var(--text-3);
+      margin-bottom: 20px;
+    }
+
+    /* 打卡清单 */
+    .checklist {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 10px;
+    }
+    .check-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 11px;
+      padding: 13px 15px;
+      border-radius: 14px;
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      cursor: pointer;
+      transition: all 0.2s var(--ease);
+      user-select: none;
+    }
+    .check-item:hover {
+      border-color: rgba(107, 92, 231, 0.35);
+      transform: translateY(-1px);
+    }
+    .check-item input {
+      margin-top: 4px;
+      width: 17px;
+      height: 17px;
+      accent-color: var(--purple);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .check-item.done {
+      background: rgba(52, 199, 89, 0.08);
+      border-color: rgba(52, 199, 89, 0.28);
+    }
+    .check-item.done .check-title {
+      text-decoration: line-through;
+      color: var(--text-3);
+    }
+    .check-title { font-size: 14px; font-weight: 650; }
+    .check-desc { font-size: 12.5px; color: var(--text-3); margin-top: 2px; }
+    .progress-bar-wrap {
+      margin-top: 14px;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+      color: var(--text-2);
+    }
+    .progress-track {
+      flex: 1;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.08);
+      overflow: hidden;
+    }
+    .progress-fill {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #5e5ce6, #e8558c);
+      transition: width 0.35s var(--ease);
+    }
+
+    /* 步骤条 */
+    .steps {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .step-box {
+      display: grid;
+      grid-template-columns: 42px minmax(0, 1fr);
+      gap: 16px;
+      padding: 18px 20px;
+      border-radius: var(--radius-lg);
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+    }
+    .step-badge {
+      width: 42px;
+      height: 42px;
+      border-radius: 13px;
+      background: linear-gradient(135deg, #5e5ce6, #8a56e8);
+      color: #fff;
+      font-size: 16px;
+      font-weight: 800;
+      display: grid;
+      place-items: center;
+      box-shadow: 0 8px 16px -6px rgba(94, 92, 230, 0.5);
+    }
+    .step-box h3 { font-size: 16px; font-weight: 700; margin-bottom: 6px; }
+    .step-box p { font-size: 13.8px; color: var(--text-2); margin-bottom: 8px; }
+    .step-box ul {
+      padding-left: 18px;
+      font-size: 13.5px;
+      color: var(--text-2);
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    /* 提示框 */
+    .tip {
+      margin-top: 12px;
+      padding: 12px 15px;
+      border-radius: 13px;
+      font-size: 13.2px;
+      line-height: 1.62;
+    }
+    .tip-blue { background: var(--accent-soft); color: #0c4fa3; }
+    .tip-purple { background: var(--purple-soft); color: #4332a8; }
+    .tip-amber { background: var(--amber-soft); color: #8c4d00; }
+    .tip-green { background: var(--green-soft); color: #166a34; }
+
+    /* 模型方案对比卡片 */
+    .plan-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+      margin-top: 14px;
+    }
+    .plan-card {
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .plan-card.featured {
+      border-color: rgba(107, 92, 231, 0.38);
+      background: linear-gradient(180deg, rgba(107, 92, 231, 0.05) 0%, #fff 45%);
+    }
+    .tag {
+      display: inline-block;
+      align-self: flex-start;
+      padding: 3px 10px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 700;
+    }
+    .tag-purple { background: var(--purple-soft); color: var(--purple); }
+    .tag-blue { background: var(--accent-soft); color: var(--accent); }
+    .tag-green { background: var(--green-soft); color: var(--green); }
+    .plan-card h4 { font-size: 15.5px; font-weight: 700; }
+    .plan-card p { font-size: 13px; color: var(--text-2); }
+    .plan-card .meta {
+      margin-top: auto;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border);
+      font-size: 12.2px;
+      color: var(--text-3);
+    }
+
+    /* 创作 4 步流 */
+    .flow-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+      gap: 14px;
+    }
+    .flow-card {
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      position: relative;
+    }
+    .flow-step {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--accent);
+      margin-bottom: 6px;
+    }
+    .flow-card h3 { font-size: 15.5px; font-weight: 700; margin-bottom: 6px; }
+    .flow-card p { font-size: 13.2px; color: var(--text-2); }
+
+    /* 键盘快捷键/界面按钮视觉标签 */
+    .ui-pill {
+      display: inline-block;
+      padding: 1px 8px;
+      border-radius: 7px;
+      background: rgba(15, 23, 42, 0.07);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      margin: 0 2px;
+      white-space: nowrap;
+    }
+    .ui-pill.ai {
+      background: linear-gradient(135deg, rgba(94, 92, 230, 0.14), rgba(232, 85, 140, 0.14));
+      color: #5339c9;
+    }
+    code {
+      font-family: Consolas, "Cascadia Code", monospace;
+      font-size: 12.5px;
+      background: rgba(15, 23, 42, 0.06);
+      padding: 1px 6px;
+      border-radius: 6px;
+      color: #c7254e;
+    }
+
+    /* 折叠 FAQ */
+    .faq-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .faq-item {
+      background: var(--surface-solid);
+      border: 1px solid var(--border);
+      border-radius: 15px;
+      overflow: hidden;
+      transition: border-color 0.2s ease;
+    }
+    .faq-item[open] {
+      border-color: rgba(0, 122, 255, 0.3);
+    }
+    .faq-item summary {
+      list-style: none;
+      padding: 15px 18px;
+      font-size: 14.5px;
+      font-weight: 650;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .faq-item summary::-webkit-details-marker { display: none; }
+    .faq-item summary::after {
+      content: "+";
+      font-size: 18px;
+      font-weight: 500;
+      color: var(--text-3);
+      transition: transform 0.22s var(--ease);
+    }
+    .faq-item[open] summary::after {
+      content: "−";
+      color: var(--accent);
+    }
+    .faq-body {
+      padding: 0 18px 16px;
+      font-size: 13.5px;
+      color: var(--text-2);
+      border-top: 1px solid rgba(15, 23, 42, 0.04);
+      padding-top: 12px;
+    }
+
+    .footer {
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--text-3);
+      margin-top: 12px;
+    }
+
+    @media (max-width: 680px) {
+      .hero, .card { padding: 22px 18px; }
+      .step-box { grid-template-columns: 1fr; gap: 10px; }
+    }
+    @media print {
+      .top-nav { position: static; }
+      body { background: #fff; }
+      .card, .hero { box-shadow: none; border: 1px solid #ddd; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <header class="top-nav">
+    <div class="top-nav-inner">
+      <a class="brand" href="#top">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l2.4 5.6L20 11l-5.6 2.4L12 19l-2.4-5.6L4 11l5.6-2.4L12 3z"></path>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-title">AIGC创作台</div>
+          <div class="brand-sub">小红书对标拆解与原创工作台 · 小白教程</div>
+        </div>
+      </a>
+      <nav class="nav-links" id="topNavLinks">
+        <a href="#checklist">上手清单</a>
+        <a href="#setup">首次配置</a>
+        <a href="#models">模型怎么选</a>
+        <a href="#workflow">日常 4 步</a>
+        <a href="#tips">进阶技巧</a>
+        <a href="#faq">常见问题</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container" id="top">
+    <!-- 封面区 -->
+    <section class="hero">
+      <div class="hero-badge">✦ 零基础 3 分钟看懂 · 打开即用</div>
+      <h1>把对标爆款变成<span class="grad">你的原创选题库</span></h1>
+      <p class="hero-desc">
+        <strong>AIGC创作台</strong> 是一款专为小红书创作者设计的桌面工具：帮你低频稳妥盯住对标博主、随时贴入看到的单篇爆款，再用 DeepSeek / ChatGPT 把图文与视频彻底拆透，直接生成不撞车的原创仿写大纲和正文。
+      </p>
+      <div class="hero-pillars">
+        <div class="pillar">
+          <span class="pillar-num p-blue">01</span>
+          <h3>低频跟对标，稳不限流</h3>
+          <p>支持添加多个对标博主，按几小时或早晚固定点低频自动巡检，也可随时手动抓或直接贴单条爆款链接。</p>
+        </div>
+        <div class="pillar">
+          <span class="pillar-num p-purple">02</span>
+          <h3>真看图、真抽帧、可核对</h3>
+          <p>图文自动带原图，视频自动截取 6 帧关键画面并可选转写口播；每次拆解都会明明白白标出“实际读了哪些材料”。</p>
+        </div>
+        <div class="pillar">
+          <span class="pillar-num p-green">03</span>
+          <h3>原创仿写，拿来就能拍</h3>
+          <p>AI 先给 3 个不撞车切入角度，选一个填上你的手头素材，直接输出 5 个备选标题、封面大字、逐页脚本与素材清单。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- 新手 5 步打卡清单 -->
+    <section class="card" id="checklist">
+      <div class="section-kicker">Quick Start Checklist</div>
+      <h2 class="section-title">第一次用？照着打完这 5 个勾就彻底会了</h2>
+      <p class="section-sub">点击下面卡片即可打勾，进度会自动保存在你的浏览器里</p>
+
+      <div class="checklist" id="starterChecklist">
+        <label class="check-item" data-key="c1">
+          <input type="checkbox" />
+          <div>
+            <div class="check-title">1. 双击打开「AIGC创作台.exe」</div>
+            <div class="check-desc">把软件放到固定文件夹里（比如 D 盘），不要在压缩包里直接双击运行。</div>
+          </div>
+        </label>
+        <label class="check-item" data-key="c2">
+          <input type="checkbox" />
+          <div>
+            <div class="check-title">2. 扫码登录一次小红书</div>
+            <div class="check-desc">点左下角「登录小红书」，扫码成功后软件会自动记住，后面不用老登录。</div>
+          </div>
+        </label>
+        <label class="check-item" data-key="c3">
+          <input type="checkbox" />
+          <div>
+            <div class="check-title">3. 填好 DeepSeek 或 ChatGPT 密钥</div>
+            <div class="check-desc">去「定时与 AI 设置」贴上 API Key，点「测试连接」提示成功，再点保存。</div>
+          </div>
+        </label>
+        <label class="check-item" data-key="c4">
+          <input type="checkbox" />
+          <div>
+            <div class="check-title">4. 抓一篇或贴一条爆款链接</div>
+            <div class="check-desc">点「立即抓取」收对标动态，或点「+ 贴单篇爆款」把刷到的爆款贴进来。</div>
+          </div>
+        </label>
+        <label class="check-item" data-key="c5">
+          <input type="checkbox" />
+          <div>
+            <div class="check-title">5. 跑通第一次拆解 + 生成仿写</div>
+            <div class="check-desc">进「AI 拆解仿写」点拆解 → 挑一个原创角度 → 生成全套标题正文并导出 .md！</div>
+          </div>
+        </label>
+      </div>
+
+      <div class="progress-bar-wrap">
+        <span id="progressLabel">上手进度：0 / 5</span>
+        <div class="progress-track"><div class="progress-fill" id="progressFill"></div></div>
+      </div>
+    </section>
+
+    <!-- 首次配置 -->
+    <section class="card" id="setup">
+      <div class="section-kicker">Step 1 · Initial Setup</div>
+      <h2 class="section-title">首次使用：只做 2 件准备工作</h2>
+      <p class="section-sub">配一次长期复用，后续打开软件就能直接干活</p>
+
+      <div class="steps">
+        <div class="step-box">
+          <div class="step-badge">1</div>
+          <div>
+            <h3>扫码登录小红书（独立浏览器，不串号）</h3>
+            <p>点击软件左下角 <span class="ui-pill">登录小红书</span>，会弹出一个干净的独立浏览器窗口，用小红书 App 扫码登录后回到软件即可。</p>
+            <ul>
+              <li>独立浏览器只给本工具用，和你平时用 Chrome/Edge 上网完全隔离。</li>
+              <li>只要左下角绿灯显示 <strong>小红书已就绪</strong>，就能正常抓对标主页和单篇爆款。</li>
+            </ul>
+            <div class="tip tip-green">💡 <strong>防风控小建议：</strong>定时巡检建议设为 <strong>每 3～6 小时一次</strong> 或 <strong>每天早晚固定 2 个点</strong>（比如 09:00 和 21:00），既能及时看到爆款，又稳妥不触发平台限流。</div>
+          </div>
+        </div>
+
+        <div class="step-box">
+          <div class="step-badge">2</div>
+          <div>
+            <h3>填入 AI 大模型密钥（DeepSeek / ChatGPT 任选其一或双配）</h3>
+            <p>点左侧菜单 <span class="ui-pill">定时与 AI 设置</span>，在顶部的「AI 大模型配置」里填好你的密钥：</p>
+            <ul>
+              <li><strong>API Key：</strong>粘贴你在 DeepSeek 开放平台或 OpenAI / 中转站申请的 <code>sk-...</code> 密钥。</li>
+              <li><strong>接口地址（Base URL）：</strong>官方地址已默认填好；如果你用国内中转站，直接把中转站给的 <code>https://.../v1</code> 地址贴进去。</li>
+              <li><strong>模型名称（完全自由）：</strong>想用最新的 <code>gpt-6.3</code>、<code>gpt-5.4</code>、<code>gpt-4o</code>，或 <code>deepseek-chat</code>、<code>deepseek-reasoner</code>，点一下常用芯片或直接手打模型名就行，新模型出来永远不会卡脖子！</li>
+              <li>填完点 <span class="ui-pill">测试连接</span> 看到绿色成功提示，最后别忘了点卡片底部的 <span class="ui-pill">保存 AI 模型设置</span>。</li>
+            </ul>
+            <div class="tip tip-purple">✨ <strong>强烈建议顺手填一下「我的账号定位」：</strong>比如“面向零基础小白的 AI 商业视觉实测博主”，AI 给你出原创切入角度和写正文时会自动往你的赛道贴！</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 模型选型对照 -->
+    <section class="card" id="models">
+      <div class="section-kicker">Model Guide</div>
+      <h2 class="section-title">DeepSeek 和 ChatGPT 怎么搭配最好用？</h2>
+      <p class="section-sub">设置页里内置了「快捷分工预设」，点一下就能切好，不用纠结</p>
+
+      <div class="plan-grid">
+        <div class="plan-card featured">
+          <span class="tag tag-purple">最省心 · 一条龙</span>
+          <h4>全流程 ChatGPT</h4>
+          <p>拆解图文看原图、拆视频看画面帧、自动转写视频口播、生成原创仿写和账号复盘，<strong>只配一个 ChatGPT 密钥就能全部搞定</strong>。</p>
+          <div class="meta">推荐模型：<code>gpt-6.3</code> 或 <code>gpt-4o</code> · 设置页点「全流程 ChatGPT」预设</div>
+        </div>
+
+        <div class="plan-card">
+          <span class="tag tag-blue">性价比之王 · 省钱</span>
+          <h4>混合协同（双配）</h4>
+          <p>让 ChatGPT 负责看原图/看视频帧和语音转写，让 DeepSeek 负责写网感爆棚的中文仿写文案和账号复盘，效果与花销兼得。</p>
+          <div class="meta">设置页点「混合省钱（DeepSeek 写文案 + ChatGPT 看图）」</div>
+        </div>
+
+        <div class="plan-card">
+          <span class="tag tag-green">极速低成本</span>
+          <h4>全流程 DeepSeek</h4>
+          <p>只填一个 DeepSeek 密钥即可畅快使用！基于标题、正文、话题和手动补充字幕做深度拆解与仿写，单次成本低到几分钱。</p>
+          <div class="meta">默认按纯文字极速分析 · 适合重文案/干货类笔记</div>
+        </div>
+      </div>
+
+      <div class="tip tip-amber">
+        📌 <strong>关于 DeepSeek「允许发送图片 / 视频帧」开关的小科普：</strong><br />
+        DeepSeek 网页版/App 能读图，是因为它的官方壳子里外挂了 OCR 提取文字；但 DeepSeek 官方开放平台 API 默认只收文字，直接传图会报错。所以本工具默认帮你关着防踩坑；<strong>如果你用的是支持识图的中转网关或视觉模型（如 <code>deepseek-vl2</code>），把开关打开就能直接看图！</strong>
+      </div>
+    </section>
+
+    <!-- 日常 4 步闭环 -->
+    <section class="card" id="workflow">
+      <div class="section-kicker">Step 2 · Daily Workflow</div>
+      <h2 class="section-title">日常创作 4 步法：从看到爆款到写出自己的稿子</h2>
+      <p class="section-sub">整个流程都在一个窗口里闭环完成，不用在七八个网页间来回复制粘贴</p>
+
+      <div class="flow-grid">
+        <div class="flow-card">
+          <div class="flow-step">第 1 步 · 收素材</div>
+          <h3>3 种方式随时抓</h3>
+          <p>① 去 <span class="ui-pill">对标与分类</span> 添加对标博主主页链接，自动定时抓；<br />② 刷到好爆款直接点 <span class="ui-pill">+ 贴单篇爆款</span> 粘贴链接或 App 分享口令；<br />③ 遇到链接打不开，直接切「手动贴文案与截图」照样拆。</p>
+        </div>
+
+        <div class="flow-card">
+          <div class="flow-step">第 2 步 · 挑好题</div>
+          <h3>按赞藏排爆款</h3>
+          <p>打开 <span class="ui-pill">精选与笔记</span>，把排序切成 <strong>点赞最多</strong> 或 <strong>收藏最多</strong>，一眼挑出真爆款；顺手点左下角 <strong>☆ 收藏</strong> 留着当选题库，点右下角 <span class="ui-pill ai">✦ AI 拆解</span> 直达工作台。</p>
+        </div>
+
+        <div class="flow-card">
+          <div class="flow-step">第 3 步 · 拆爆款</div>
+          <h3>拆透结构与钩子</h3>
+          <p>在 <span class="ui-pill">AI 拆解仿写</span> 点 <span class="ui-pill ai">✦ 开始 AI 拆解</span>。系统会清晰展示「实际读取材料」，输出核心价值、封面标题钩子、逐页/分段节奏、可套用公式，以及 <strong>3 个不撞车的原创切入角度</strong>。</p>
+        </div>
+
+        <div class="flow-card">
+          <div class="flow-step">第 4 步 · 出原创</div>
+          <h3>生成仿写并导出</h3>
+          <p>挑中一个切入角度，点 <span class="ui-pill ai">按此角度生成仿写 →</span>，写上你手头的素材或产品想法，点生成即可获得 <strong>5 个爆款标题、封面构图大字、逐页脚本、完整正文和素材清单</strong>，支持一键复制或导出 <code>.md</code>。</p>
+        </div>
+      </div>
+
+      <div class="tip tip-blue">
+        🎬 <strong>拆视频笔记的小秘诀：</strong>只要视频原片已下载到本地，用开启识图的模型（如 ChatGPT）拆解时，软件会自动在本地抽取 <strong>6 帧关键画面</strong> 给 AI 看，还会自动把 24MB 以内的视频口播转成文字并保存！如果视频超过 24MB 或你只用纯文字模式，也可以把口播字幕贴进左侧「口播字幕/补充文字稿」框里，效果一样炸裂。
+      </div>
+    </section>
+
+    <!-- 进阶技巧 -->
+    <section class="card" id="tips">
+      <div class="section-kicker">Pro Tips</div>
+      <h2 class="section-title">用顺手后一定要试的 4 个宝藏功能</h2>
+      <p class="section-sub">让拆解和选题效率直接翻倍的小细节</p>
+
+      <div class="steps">
+        <div class="step-box">
+          <div class="step-badge">★</div>
+          <div>
+            <h3>一键「✦ AI 账号复盘」：看透整个对标博主的打法</h3>
+            <p>在左侧「监控对象切换」里点中某个具体博主，总览面板顶部会出现 <span class="ui-pill ai">✦ AI 账号复盘</span> 按钮（或在「对标与分类」页的账号行里直接点）。AI 会汇总他近期和高赞笔记，一口气分析出：账号定位、主要内容板块、流量最好的共同套路，以及给你的超越切入建议。</p>
+          </div>
+        </div>
+
+        <div class="step-box">
+          <div class="step-badge">⚡</div>
+          <div>
+            <h3>工作台随时临时换模型（不用来回翻设置页）</h3>
+            <p>在拆解或仿写按钮旁边，有一个 <strong>「可选指定模型」</strong> 输入框：平时留空就会自动用你设置页配的默认模型；如果某篇超级重要你想临时换成 <code>gpt-6.3</code> 或 <code>deepseek-reasoner</code> 跑一次对比效果，直接输入或点选就能生效！</p>
+          </div>
+        </div>
+
+        <div class="step-box">
+          <div class="step-badge">📁</div>
+          <div>
+            <h3>所有原图、视频、Excel 总台账与 AI 方案全在本地</h3>
+            <p>点击左侧栏底部 <span class="ui-pill">归档目录</span> 可打开按账号和日期整理好的原图与 MP4 文件夹；点 <span class="ui-pill">总台账</span> 直接打开自动更新的 Excel 表格；导出后的拆解/仿写文档全在 <code>output/AI拆解与仿写</code> 里，随时发给剪辑或团队小伙伴。</p>
+          </div>
+        </div>
+
+        <div class="step-box">
+          <div class="step-badge">🔒</div>
+          <div>
+            <h3>为什么坚持「借鉴结构、替换案例」不洗稿？</h3>
+            <p>小红书查重越来越严，照搬原文既限流又掉粉。所以生成仿写前，<strong>多写两句你手头的真实素材/实测对比/想讲的场景</strong>，AI 就能借爆款的节奏骨架，长出 100% 属于你自己的原创干货和实测清单。</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 常见问题 FAQ -->
+    <section class="card" id="faq">
+      <div class="section-kicker">FAQ</div>
+      <h2 class="section-title">小白常见问题解答</h2>
+      <p class="section-sub">点开就能看解决办法</p>
+
+      <div class="faq-list">
+        <details class="faq-item" open>
+          <summary>Q1：抓对标账号会不会被小红书限流或封号？</summary>
+          <div class="faq-body">
+            本工具专门做了防风控克制设计：<strong>不翻评论区、不自动点赞评论、不搞高频秒刷</strong>。只要把定时巡检保持在 <strong>3～6 小时以上</strong> 或 <strong>早晚固定 2 次</strong>，同时监控 3～10 个核心对标号，平时像正常人一样刷小红书，是非常稳妥的。如果哪天遇到滑块验证，点一下「登录小红书」在弹窗里顺手划一下即可恢复。
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>Q2：国内连不上 ChatGPT 官方地址怎么办？</summary>
+          <div class="faq-body">
+            在 <span class="ui-pill">定时与 AI 设置</span> 的 ChatGPT 卡片里，把 <strong>接口地址（Base URL）</strong> 改成你购买的国内 OpenAI 兼容中转地址（一般长成 <code>https://你的中转域名/v1</code>），填入中转给的 Key 和模型名（比如 <code>gpt-6.3</code> 或 <code>gpt-4o</code>），点一下「测试连接」提示成功就能顺畅使用。
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>Q3：怎么知道 AI 拆解时到底看了图/视频没有，会不会瞎编？</summary>
+          <div class="faq-body">
+            看拆解报告最顶上的紫色条 <strong>「实际读取材料」</strong> 就一目了然！比如写着 <code>标题与正文</code> <code>笔记原图(6张)</code> 或 <code>视频关键画面(6帧)</code> <code>视频自动转写口播</code>，就代表 AI 实打实看到了这些材料；如果只写着 <code>标题与正文</code>，说明本次是纯文字分析，不会虚报看图。
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>Q4：贴手机小红书复制出来的分享口令（xhslink）能识别吗？</summary>
+          <div class="faq-body">
+            完全可以！手机小红书点「分享 → 复制链接」得到的一长串带标题文字和 <code>http://xhslink.com/...</code> 的口令，<strong>不用手动删前后文字</strong>，整段粘贴到 <span class="ui-pill">+ 贴单篇爆款</span> 里，软件会自动把链接拎出来抓取。
+          </div>
+        </details>
+
+        <details class="faq-item">
+          <summary>Q5：软件挪到另一台电脑怎么用？我的数据存在哪？</summary>
+          <div class="faq-body">
+            软件的所有资料都存在 <code>AIGC创作台.exe</code> 所在的同一个文件夹里：<code>output/</code> 是原图、视频、Excel 和导出的 AI 文档，<code>data/</code> 是历史记录与已保存的拆解/仿写库，<code>config.json</code> 是你的设置与密钥。发给同事或甲方时，<strong>只发 <code>AIGC创作台.exe</code> + 本教程网页</strong>即可，千万别把自己的 <code>config.json</code>（含个人 API Key）和 <code>data/</code> 发出去哦！
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <div class="footer">
+      AIGC创作台 · 专为小红书 AIGC 创作者打造 · 本教程支持离线浏览与直接打印为 PDF
+    </div>
+  </main>
+
+  <script>
+    // 1. 新手打卡清单本地持久化
+    (function () {
+      const STORAGE_KEY = "aigc_studio_tutorial_checklist_v1";
+      let saved = {};
+      try {
+        saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+      } catch (_) {}
+
+      const items = Array.from(document.querySelectorAll("#starterChecklist .check-item"));
+      const label = document.getElementById("progressLabel");
+      const fill = document.getElementById("progressFill");
+
+      function updateProgress() {
+        let doneCount = 0;
+        items.forEach((item) => {
+          const cb = item.querySelector("input");
+          const isDone = Boolean(cb && cb.checked);
+          item.classList.toggle("done", isDone);
+          if (isDone) doneCount += 1;
+        });
+        const pct = Math.round((doneCount / items.length) * 100);
+        if (fill) fill.style.width = pct + "%";
+        if (label) {
+          label.textContent = doneCount === items.length
+            ? "🎉 全部完成！你已经完全上手 AIGC创作台啦"
+            : `上手进度：${doneCount} / ${items.length}`;
+        }
+      }
+
+      items.forEach((item) => {
+        const key = item.dataset.key;
+        const cb = item.querySelector("input");
+        if (!cb) return;
+        if (saved[key]) cb.checked = true;
+        cb.addEventListener("change", () => {
+          saved[key] = cb.checked;
+          try {
+            localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+          } catch (_) {}
+          updateProgress();
+        });
+      });
+      updateProgress();
+
+      // 2. 顶部导航滚动高亮
+      const links = Array.from(document.querySelectorAll("#topNavLinks a"));
+      const sections = links
+        .map((a) => document.querySelector(a.getAttribute("href")))
+        .filter(Boolean);
+
+      function onScroll() {
+        const y = window.scrollY + 120;
+        let currentId = sections[0]?.id || "";
+        sections.forEach((sec) => {
+          if (sec.offsetTop <= y) currentId = sec.id;
+        });
+        links.forEach((a) => {
+          a.classList.toggle("active", a.getAttribute("href") === "#" + currentId);
+        });
+      }
+      window.addEventListener("scroll", onScroll, { passive: true });
+      onScroll();
+    })();
+  </script>
+</body>
+</html>
